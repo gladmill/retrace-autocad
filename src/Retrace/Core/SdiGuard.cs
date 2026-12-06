@@ -40,6 +40,35 @@ public static class SdiGuard
     /// <summary>SDI = 1 (single document interface). 2 is "disabled by the system" (a running application needs it): treated as single too.</summary>
     public static bool IsSingle(int sdi) => sdi != 0;
 
+    /// <summary>The header field of a recording that holds the value of the system variable SDI when the recording started (0, or 1, 2 or 3 for the single document interface; written by the recorder,
+    /// recordings made before it lack it). A replay's result file has the same field for the mode the run was made in.</summary>
+    public const string HeaderField = "sdi";
+
+    /// <summary>The recorded SDI of a recording's header event, or null when the header has none (older recordings) or it is no whole number.</summary>
+    public static int? FromHeader(IEnumerable<System.Text.Json.JsonElement> events)
+    {
+        foreach (var e in events)
+        {
+            if (Plan.Str(e, "type") != "header") continue;
+            return e.TryGetProperty(HeaderField, out var v) && v.ValueKind == System.Text.Json.JsonValueKind.Number && v.TryGetInt32(out var i) ? i : null;
+        }
+        return null;
+    }
+
+    /// <summary>The value a result file holds for a run: the variable as read, kept in step with the mode the run really used (<paramref name="single"/>, read once per run by its
+    /// caller): 0 for a run with several drawings, else the value read, or 1 when the variable said 0 by then.</summary>
+    public static int RunValue(bool single, int read) => !single ? 0 : read != 0 ? read : 1;
+
+    /// <summary>A note for the result and the log when the recording was made in the other document mode than the replay runs in (every value but 0 is the same mode); null when the
+    /// mode is the same or the recording does not say.</summary>
+    public static string? DifferenceNote(int? recorded, int current)
+    {
+        if (recorded is not { } r || IsSingle(r) == IsSingle(current)) return null;
+        return IsSingle(current)
+            ? $"SDI: the test was made with SDI = {r} (several drawings) and is replayed with SDI = {current} (one drawing); a step that opens a drawing replaces the open one, and a typed OPEN, NEW or CLOSE stops for a person"
+            : $"SDI: the test was made with SDI = {r} (one drawing) and is replayed with SDI = {current} (several drawings); a step that opens a drawing opens it beside the others";
+    }
+
     /// <summary>True when <paramref name="path"/> is a drawing this session's tests created themselves (<see cref="SdiOwnFiles"/>): a file this process made below the
     /// temp folder. A folder name alone never qualifies.</summary>
     public static bool IsOwnTestDrawing(string? path) => Own.IsOwn(path);

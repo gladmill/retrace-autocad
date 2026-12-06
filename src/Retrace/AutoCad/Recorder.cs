@@ -148,6 +148,7 @@ public sealed class Recorder
         if (atStart.UnreadableKeys.Count > 0) Log.Info("settings.json: could not read " + string.Join(", ", atStart.UnreadableKeys) + " (wrong type); those keep their defaults");
         header[SettingsHeader.Field] = SettingsHeader.Snapshot(atStart);   // additive: every setting (but the folder paths) as it is at record start, so a sent recording shows how the test was made
         header[RecordZoomRules.HeaderField] = atStart.RecordZoom;  // additive: which view setting this recording was made with (a replay notes a difference)
+        Log.Safe("header sdi", () => header[SdiGuard.HeaderField] = Convert.ToInt32(AcApp.GetSystemVariable("SDI")));   // additive: the document mode the recording was made in (left out when it cannot be read)
         // a recording made in a new drawing: the template new drawings start from here, so RETRACERUN can start its drawing from the same one (it holds the layers etc.)
         Log.Safe("header template", () =>
         {

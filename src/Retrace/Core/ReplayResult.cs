@@ -108,6 +108,8 @@ public sealed class ReplayResult
     [JsonPropertyName("startLayersCreated")] [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public int? StartLayersCreated { get; set; }
     /// <summary>true for RETRACERUN (waits for a person at dialogs), false for RETRACEREPLAY (stops with INCOMPLETE there).</summary>
     [JsonPropertyName("interactive")] public bool Interactive { get; set; }
+    /// <summary>The system variable SDI in this run (0 = several drawings, 1 or 2 = single document interface; <see cref="SdiGuard.RunValue"/>). Left out in results written before it.</summary>
+    [JsonPropertyName("sdi")] [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public int? Sdi { get; set; }
     /// <summary>false when the setting `checkModelSpace` was off in this run (checkpoints skipped the model-space entity comparison); left out when on.</summary>
     [JsonPropertyName("checkModelSpace")] [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public bool? CheckModelSpace { get; set; }
     /// <summary>The basic check (setting `basicCheck`): counts at the end of the test against the end of the recording; left out when the setting was off.</summary>

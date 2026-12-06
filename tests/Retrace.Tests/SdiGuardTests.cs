@@ -423,4 +423,44 @@ public class SdiGuardTests
         own.Created(Temp + @"retrace-sdi\Test-other.dwg");
         Assert.True(own.UnsavedIsOurs(Temp + @"retrace-sdi\Test-other.dwg"));   // the counter of the running test is intact
     }
+
+    static List<System.Text.Json.JsonElement> Ev(params string[] lines) => lines.Select(l => System.Text.Json.JsonDocument.Parse(l).RootElement.Clone()).ToList();
+
+    [Fact]
+    public void The_header_says_which_SDI_the_recording_was_made_with()
+    {
+        Assert.Equal(0, SdiGuard.FromHeader(Ev("{\"type\":\"header\",\"sdi\":0}")));
+        Assert.Equal(1, SdiGuard.FromHeader(Ev("{\"type\":\"header\",\"name\":\"x\",\"sdi\":1}", "{\"type\":\"state\",\"sdi\":0}")));
+        Assert.Null(SdiGuard.FromHeader(Ev("{\"type\":\"header\",\"name\":\"x\"}")));     // an older recording
+        Assert.Null(SdiGuard.FromHeader(Ev("{\"type\":\"header\",\"sdi\":\"1\"}")));       // not a number
+        Assert.Null(SdiGuard.FromHeader(Ev("{\"type\":\"state\",\"sdi\":1}")));              // no header
+    }
+
+    [Fact]
+    public void A_replay_in_the_other_document_mode_gets_a_note_and_the_same_mode_none()
+    {
+        Assert.Null(SdiGuard.DifferenceNote(null, 1));   // the recording does not say
+        Assert.Null(SdiGuard.DifferenceNote(0, 0));
+        Assert.Null(SdiGuard.DifferenceNote(1, 1));
+        Assert.Null(SdiGuard.DifferenceNote(1, 2));      // 1 and 2 are both the single document interface
+        Assert.Contains("made with SDI = 0 (several drawings) and is replayed with SDI = 1 (one drawing)", SdiGuard.DifferenceNote(0, 1));
+        Assert.Contains("made with SDI = 2 (one drawing) and is replayed with SDI = 0 (several drawings)", SdiGuard.DifferenceNote(2, 0));
+    }
+
+    [Theory]
+    [InlineData(false, 0, 0)]
+    [InlineData(false, 1, 0)]   // the variable changed after the run read its mode: the result says what the run used
+    [InlineData(true, 1, 1)]
+    [InlineData(true, 2, 2)]
+    [InlineData(true, 0, 1)]
+    public void The_result_holds_the_SDI_of_the_mode_the_run_used(bool single, int read, int expected) => Assert.Equal(expected, SdiGuard.RunValue(single, read));
+
+    [Fact]
+    public void The_result_file_has_sdi_only_when_the_run_set_it()
+    {
+        Assert.False(System.Text.Json.JsonDocument.Parse(new ReplayResult().ToJson()).RootElement.TryGetProperty("sdi", out _));
+        var j = System.Text.Json.JsonDocument.Parse(new ReplayResult { Sdi = 0 }.ToJson()).RootElement;
+        Assert.Equal(0, j.GetProperty("sdi").GetInt32());
+        Assert.Equal(1, System.Text.Json.JsonSerializer.Deserialize<ReplayResult>(new ReplayResult { Sdi = 1 }.ToJson())!.Sdi);
+    }
 }
