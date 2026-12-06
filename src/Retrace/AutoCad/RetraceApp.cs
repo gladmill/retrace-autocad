@@ -35,6 +35,7 @@ public sealed class RetraceApp : IExtensionApplication
         // each step on its own: one failing must not skip the rest
         Log.Safe("Terminate: view restorer", ViewRestorer.Shutdown);   // first: a replay that ends below must not send input or start a timer
         Log.Safe("Terminate: shutdown", () => Commands.Instance.Shutdown());
+        Log.Safe("Terminate: SDI documents", SdiDocs.Shutdown);
         Log.Safe("Terminate: palette", () => GuidePalette.Dispose());
         Log.Safe("Terminate: ribbon", () => RibbonInstaller.Uninstall());
         Log.Safe("Terminate: status board", StatusBoardHost.Shutdown);   // last: it says "stopped"

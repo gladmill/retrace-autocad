@@ -3,7 +3,7 @@ using AcApp = Autodesk.AutoCAD.ApplicationServices.Core.Application;
 
 namespace Retrace.AutoCad;
 
-/// <summary>Opening drawings and typing text for a test, in both document modes (with SDI = 0 every method does what the code did before SDI support).
+/// <summary>Opening drawings and typing text for a test, in both document modes (with SDI = 0 every method does what the code did before SDI support; the one exception is <see cref="Send"/> into a Document noted under SDI, see <see cref="WasUnderSdi"/>).
 /// With the single document interface (SDI = 1) AutoCAD keeps one document object and opening a drawing replaces what it holds: the same
 /// managed <see cref="Document"/> comes back with another drawing in it (checked in AutoCAD 2026: <c>DocumentToBeDestroyed</c>, then
 /// <c>DocumentCreated</c> and <c>DocumentActivated</c> for the very same object; handlers added to the old drawing's events are gone, handlers on
@@ -47,20 +47,24 @@ static class SdiDocs
     static System.Windows.Threading.Dispatcher _ui = System.Windows.Threading.Dispatcher.CurrentDispatcher;
 
     /// <summary>Types <paramref name="text"/> into <paramref name="doc"/> (<c>Document.SendStringToExecute</c>). Every send of the replay, a suite, the test queue, the
-    /// ribbon and the palettes goes through here; with SDI = 0 it is exactly that call. Under SDI, when nothing runs, the text goes through the internal command
+    /// ribbon and the palettes goes through here; with SDI = 0 it is exactly that call (except into the active Document that was noted under SDI, <see cref="WasUnderSdi"/>, which keeps the SDI way). Under SDI, when nothing runs, the text goes through the internal command
     /// RETRACETYPE (see the class summary); a command in progress means the text answers it, and is sent directly.
     /// <paramref name="cancelFirst"/>: the text must start a command although something may be running (the test queue's RETRACERUN): ^C^C first (with SDI = 0 in the same string, as always).
     /// <paramref name="single"/> is the SDI state a run read once (null: read now). <paramref name="delivered"/> is called only on the SDI path, when the text was typed a moment after the call. <paramref name="failed"/> gets the reason when the text could not be delivered (null: it is printed on the command line).
     /// The token says whether the text has been delivered yet.</summary>
     public static SdiSend Send(Document doc, string text, bool activate, bool wrapUpInactiveDoc, bool echoCommand, Action<string>? failed = null, bool? single = null, Action? delivered = null, bool cancelFirst = false)
     {
-        if (!(single ?? IsSingleNow()))
+        var sdi = single ?? IsSingleNow();
+        if (sdi) NoteSdi(doc);
+        if (!Retrace.Core.SdiGuard.TypesThroughCommand(sdi, WasUnderSdi(doc), () => ReferenceEquals(doc, AcApp.DocumentManager.MdiActiveDocument)))
         {
-            // SDI = 0: exactly this, nothing else (no variable, no name, no timing, no callback)
+            // SDI = 0, in a Document that was never open under SDI (every Document of a session that never had SDI on), or one that is not the active one: exactly this, nothing else (no name, no timing, no callback)
             doc.SendStringToExecute(cancelFirst ? "\u0003\u0003" + text : text, activate, wrapUpInactiveDoc, echoCommand);
             return new SdiSend { Pending = false };
         }
-        // SDI: every drawing, the person's own too (the lost text was seen after a live switch to SDI and in drawings opened by a timer, so the mode is the test, not who opened it)
+        // SDI: every drawing, the person's own too (the lost text was seen after a live switch to SDI and in drawings opened by a timer, so the mode is the test, not who opened it).
+        // And with SDI = 0 again, the Document that was open while SDI was on, while it is the active one: its text was still lost after the switch back (see WasUnderSdi)
+        if (!sdi) TellOnce(doc);
         if (IsCancelText(text)) return Cancel(doc);   // a cancel is typed into what runs, never through a command of its own
         if (IsIdle(doc)) return SendIdle(doc, text, activate, wrapUpInactiveDoc, echoCommand, failed, delivered);
         if (cancelFirst) return SendAfterCancel(doc, text, activate, wrapUpInactiveDoc, echoCommand, failed, delivered);
@@ -75,6 +79,41 @@ static class SdiDocs
         foreach (var c in text) if (c != '\u0003' && c != '\u001b') return false;
         return true;
     }
+
+    sealed class SdiNote { public bool Told; }
+
+    // The Documents noted under SDI (weak: an entry goes with its Document). Empty in a session that never had SDI on.
+    static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Document, SdiNote> _underSdi = new();
+
+    /// <summary>This Document was noted while SDI was on, at one of three moments: a drawing came into it (<c>DocumentCreated</c>), it was open when the plug-in started, or text was
+    /// sent to it by a caller whose mode was SDI (a run goes by the mode it read at its start). The lost text of the class summary depends on the history of the Document, not on the
+    /// value of SDI at the moment of the send: after SDI was set back to 0 without a restart, a plain <c>SendStringToExecute</c> into such a Document still lost its first line (0.6.20
+    /// and 0.6.21: a replay's LINE, 0,0 ran as 0,0, "unknown command 0,0"). So <see cref="Send"/> keeps typing through RETRACETYPE for it, for as long as the Document lives.
+    /// Not noted: a Document made and used with SDI = 0 throughout (every one of a session that never had SDI on), and one that was only open while SDI was on for a time, with no
+    /// drawing opened into it and no text sent to it then (the switch alone lost no text in the one run of it).</summary>
+    public static bool WasUnderSdi(Document doc) { try { return _underSdi.TryGetValue(doc, out _); } catch (Exception) { return false; } }
+
+    // only a record (it is called from the DocumentCreated handler): the log line is written by TellOnce, at a send
+    static void NoteSdi(Document? doc)
+    {
+        try { if (doc != null && !_underSdi.TryGetValue(doc, out _)) _underSdi.Add(doc, new SdiNote()); }
+        catch (Exception) { }
+    }
+
+    /// <summary>One log line per Document, at the first text typed through RETRACETYPE into it with SDI = 0.</summary>
+    static void TellOnce(Document doc)
+    {
+        try
+        {
+            if (!_underSdi.TryGetValue(doc, out var note) || note.Told) return;
+            note.Told = true;
+            string name; try { name = Path.GetFileName(doc.Name); } catch (Exception) { name = "this drawing"; }
+            Log.Info($"SDI is 0, but {name} was open while SDI was on: text for it is typed through RETRACETYPE (a plain send loses text there)");
+        }
+        catch (Exception) { }
+    }
+
+    static void OnDocCreatedNoteSdi(object? s, DocumentCollectionEventArgs e) { try { if (IsSingleNow()) NoteSdi(e.Document); } catch (Exception) { } }
 
     static string? SafeCommand(Document doc) { try { return doc.CommandInProgress; } catch (Exception) { return null; } }
 
@@ -286,7 +325,13 @@ static class SdiDocs
     {
         _ui = System.Windows.Threading.Dispatcher.CurrentDispatcher;   // plug-in start-up runs on the UI thread
         Retrace.Core.SdiGuard.Own = new Retrace.Core.SdiOwnFiles(LongPath(Path.GetTempPath()), LongPath);
+        // which Documents are open while SDI is on (WasUnderSdi): the ones open now, and every drawing that comes into a Document from now on
+        Log.Safe("SDI documents at start-up", () => { if (IsSingleNow()) foreach (Document d in AcApp.DocumentManager) NoteSdi(d); });
+        AcApp.DocumentManager.DocumentCreated += OnDocCreatedNoteSdi;
     }
+
+    /// <summary>Plug-in shutdown: takes the handler of <see cref="Initialize"/> off again.</summary>
+    public static void Shutdown() { AcApp.DocumentManager.DocumentCreated -= OnDocCreatedNoteSdi; }
 
     /// <summary>Writes what Retrace sees of <paramref name="file"/> now (write time and size) to its sidecar: from now on it may be deleted when old, until somebody
     /// else saves into it (<see cref="Retrace.Core.SdiTempRecord"/>).</summary>
