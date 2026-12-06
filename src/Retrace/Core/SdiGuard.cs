@@ -37,6 +37,12 @@ public static class SdiGuard
     /// replay does not type them.</summary>
     public static bool ClosesDrawingCommand(string? command) => CommandName.Key(command) is "CLOSE" or "CLOSEALL" or "QUIT" or "EXIT";
 
+    /// <summary>How a text is typed into a document: through a command of its own (true; the SDI way, see <c>SdiDocs.Send</c>) or with a plain send (false). Under SDI always
+    /// through the command. With SDI = 0 a plain send, except for a document that was open while SDI was on (<paramref name="wasUnderSdi"/>: a plain send into it still loses text
+    /// after SDI was set back to 0) while it is the active one (<paramref name="isActive"/>, asked only then: a command can be started in the active document only, and under SDI
+    /// there is no other). A session that never had SDI on always gets false.</summary>
+    public static bool TypesThroughCommand(bool single, bool wasUnderSdi, Func<bool> isActive) => single || (wasUnderSdi && isActive());
+
     /// <summary>SDI = 1 (single document interface). 2 is "disabled by the system" (a running application needs it): treated as single too.</summary>
     public static bool IsSingle(int sdi) => sdi != 0;
 

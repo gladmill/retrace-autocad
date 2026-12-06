@@ -463,4 +463,15 @@ public class SdiGuardTests
         Assert.Equal(0, j.GetProperty("sdi").GetInt32());
         Assert.Equal(1, System.Text.Json.JsonSerializer.Deserialize<ReplayResult>(new ReplayResult { Sdi = 1 }.ToJson())!.Sdi);
     }
+
+    [Fact]
+    public void Text_is_typed_through_a_command_under_SDI_and_into_the_active_document_that_was_open_under_SDI()
+    {
+        static bool Never() => throw new InvalidOperationException("the active document is not asked for");
+        Assert.True(SdiGuard.TypesThroughCommand(single: true, wasUnderSdi: false, Never));    // SDI on: always
+        Assert.True(SdiGuard.TypesThroughCommand(single: true, wasUnderSdi: true, Never));
+        Assert.False(SdiGuard.TypesThroughCommand(single: false, wasUnderSdi: false, Never));  // a session that never had SDI on: a plain send, nothing else is looked at
+        Assert.True(SdiGuard.TypesThroughCommand(single: false, wasUnderSdi: true, () => true));    // SDI was set back to 0: the document keeps the SDI way
+        Assert.False(SdiGuard.TypesThroughCommand(single: false, wasUnderSdi: true, () => false));  // not the active document: a command cannot be started in it
+    }
 }
