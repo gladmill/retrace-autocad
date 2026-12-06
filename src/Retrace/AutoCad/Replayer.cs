@@ -232,6 +232,7 @@ sealed class Replayer
             .OfType<System.Reflection.AssemblyInformationalVersionAttribute>().FirstOrDefault()?.InformationalVersion ?? "unknown";
         _result.StepsTotal = _steps.Count;
         _result.Interactive = _interactive;
+        _result.Sdi = SdiGuard.RunValue(_sdi, Commands.SdiValue());
         if (!_cfg.CheckModelSpace) _result.CheckModelSpace = false;
         // a test folder keeps its history; only results/latest.json is replaced, when this run ends
         // read before the start setup below: Retrace's own start-layer changes are not a person's unsaved changes
@@ -248,6 +249,7 @@ sealed class Replayer
         AcApp.LeaveModal += OnLeaveModal;
         _rz.Begin(_cfg.RecordZoom, _runBits);
         if (RecordZoomRules.DifferenceNote(RecordZoomRules.FromHeader(events ?? Array.Empty<System.Text.Json.JsonElement>()), _cfg.RecordZoom) is { } rzNote) { _warnings.Add(rzNote); Log.Info(rzNote); }
+        if (SdiGuard.DifferenceNote(SdiGuard.FromHeader(events ?? Array.Empty<System.Text.Json.JsonElement>()), _result.Sdi ?? 0) is { } sdiNote) { _warnings.Add(sdiNote); Log.Info(sdiNote); }
         Hook(_doc);
         AcApp.DocumentManager.DocumentToBeDestroyed += OnDocGone;
         AcApp.DocumentManager.DocumentCreated += OnDocCreated;
