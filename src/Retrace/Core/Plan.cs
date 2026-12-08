@@ -78,6 +78,8 @@ public sealed class Step
     public string? DialogClass;
     /// <summary>dialog / palette: the fields the person changed while it was open; null = the session has no `dialog_values` event for it.</summary>
     public List<FieldChange>? Values;
+    /// <summary>dialog: the fields that did not change, with their value when it was closed (`state` of its `dialog_values`); empty when none or the recording is from before.</summary>
+    public List<FieldChange> FieldState = new();
     /// <summary>dialog: how many fields the recorder could read.</summary>
     public int ValuesRead;
     /// <summary>dialog: "ok" / "cancel" as the recording closed it, "click" when its last click closed it (a Close button, the Yes of a message box); null = not recorded.</summary>
@@ -136,6 +138,8 @@ public sealed class DialogClick
     public string Tab = "";
     public List<FieldChange> Values = new();
     public int Read;
+    /// <summary>The fields that did not change, with their value when the button was pressed (`state` of the event, see <see cref="DialogState"/>); empty for a recording from before it.</summary>
+    public List<FieldChange> FieldState = new();
     /// <summary>A context menu choice instead of a button (a `context_menu` event; <see cref="Button"/> is then the menu path): the replay right-clicks the target and picks the item.</summary>
     public MenuChoice? Menu;
     /// <summary>Nested dialogs this click opened, in the order they opened; each is a <see cref="Step"/> of kind "dialog" with its own values and clicks.</summary>
@@ -574,6 +578,7 @@ public static class Plan
                         if (e.TryGetProperty("unsupported", out var unsup)) ds.Unsupported = WpfPresses.PartsFromJson(unsup);
                         ds.ValuesRead = e.TryGetProperty("read", out var rv) && rv.ValueKind == JsonValueKind.Number && rv.TryGetInt32(out var ri) ? ri : 0;
                         ds.Values = DialogNesting.FieldsOfEvent(e);
+                        ds.FieldState = DialogState.OfEvent(e);
                         // a dialog that opened inside another one (`parent`) belongs to the click that opened it: not a step of its own
                         if (Num(e, "parent") is > 0 and var parentN && modalByN.TryGetValue(parentN, out var outer) && !ReferenceEquals(outer, ds) && outer.Clicks.Count > 0
                             && DialogNesting.Attach(outer.Clicks[^1].Nested, outer.Clicks[^1].T, ds, x => x.T, x => x.ClosedT))
@@ -596,7 +601,7 @@ public static class Plan
                         clicked.Clicks.Add(new DialogClick
                         {
                             Button = Str(e, "button") ?? "", Kind = DialogClickKinds.Of(Str(e, "kind")), OnDown = e.TryGetProperty("onDown", out var od) && od.ValueKind == JsonValueKind.True, Tree = Str(e, "tree") ?? "", Path = Str(e, "path") ?? "", TreeLabel = Str(e, "treeLabel") ?? "", Id = (int)Num(e, "id"), Index = Num(e, "index") is > 0 and var bi0 ? (int)bi0 : 1, T = t, Tab = Str(e, "tab") ?? "",
-                            Values = DialogNesting.FieldsOfEvent(e), Read = (int)Num(e, "read"),
+                            Values = DialogNesting.FieldsOfEvent(e), FieldState = DialogState.OfEvent(e), Read = (int)Num(e, "read"),
                         });
                     break;
                 case "context_menu":

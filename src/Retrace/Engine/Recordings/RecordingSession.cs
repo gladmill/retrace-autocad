@@ -179,6 +179,8 @@ public sealed class RecordingDialogClick
     /// <summary>A context menu choice instead of a button (`context_menu` with `for`): <see cref="Button"/> is then the menu path.</summary>
     public Retrace.Core.MenuChoice? Menu { get; init; }
     public List<RecordingDialogValue> Values { get; } = new();
+    /// <summary>The fields that did not change, with their value when the button was pressed (`state` of the event); empty for a recording from before it. Only its selections are worded (<see cref="Retrace.Core.DialogState.Selected"/>).</summary>
+    public List<Retrace.Core.FieldChange> FieldState { get; } = new();
     /// <summary>The pictures of this click (what "dialog-click"): the dialog as it was when the button was pressed, or once it had settled after it.</summary>
     public List<RecordingShot> Shots { get; } = new();
     /// <summary>The dialogs this click opened, in order (steps of kind "dialog" that are not in <see cref="RecordingSession.Steps"/>).</summary>
@@ -605,6 +607,7 @@ public static class RecordingReader
                     {
                         var click = new RecordingDialogClick { Button = e.Str("button") ?? "", Kind = Retrace.Core.DialogClickKinds.Of(e.Str("kind")), Path = e.Str("path") ?? "", TreeLabel = e.Str("treeLabel") ?? "", T = e.T, Tab = e.Str("tab") ?? "" };
                         if (e.Raw.TryGetProperty("fields", out var cfs)) AddValues(click.Values, cfs);
+                        click.FieldState.AddRange(Retrace.Core.DialogState.OfEvent(e.Raw));
                         clicked.Clicks.Add(click);
                         clickShots = click.Shots;
                     }

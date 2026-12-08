@@ -252,6 +252,19 @@ static class MenuListView
         catch (Exception ex) { Log.Error("dialog fill (list view)", ex); return "the list view could not be set: " + ex.Message; }
     }
 
+    /// <summary>Is a recorded selection not settable because an item is not in the list (by text, occurrence or blank row), as the plan of <see cref="SelectItems"/> sees it now?</summary>
+    public static bool ItemsMissing(IntPtr list, IReadOnlyList<ListItem> items)
+    {
+        try
+        {
+            int count = Count(list);
+            List<string> texts;
+            using (var reader = new Texts(list)) texts = reader.All(count);
+            return ListSelection.Plan(texts, items, out _, null, out var missing) == null && missing;
+        }
+        catch { return false; }
+    }
+
     [DllImport("user32.dll")] static extern IntPtr SetFocus(IntPtr h);
 
     /// <summary>The list view of <paramref name="container"/> that a recorded key names (`name:X`, `id:N`), or zero. <paramref name="hidden"/>: the container is an auto-hidden palette, so a control counts when

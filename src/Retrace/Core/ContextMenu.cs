@@ -130,19 +130,24 @@ public static class ListViewRows
 
     /// <summary>The row of a recorded item: the <paramref name="occurrence"/>th row with the text. A blank text is the recorded row (when that row is blank). No occurrence recorded (an older recording): the recorded row while it
     /// still has the text, else the first row with it. Fewer rows with the text than the recording used: -1 and the reason (never silently another row). -1 with a reason too when there is none.</summary>
-    public static int Resolve(IReadOnlyList<string> texts, string text, int occurrence, int index, out string? problem)
+    public static int Resolve(IReadOnlyList<string> texts, string text, int occurrence, int index, out string? problem) =>
+        Resolve(texts, text, occurrence, index, out problem, out _);
+
+    /// <param name="missing">true when the row is not there (no such text, fewer rows with it than the recording used, no blank row at that place): the item is gone, which is no failure of setting it.</param>
+    public static int Resolve(IReadOnlyList<string> texts, string text, int occurrence, int index, out string? problem, out bool missing)
     {
-        problem = null;
+        problem = null; missing = false;
         if (text.Trim().Length == 0)
         {
             if (index >= 0 && index < texts.Count && texts[index].Trim().Length == 0) return index;
-            problem = $"no blank row {index} in the list";
+            problem = $"no blank row {index} in the list"; missing = true;
             return -1;
         }
         if (occurrence <= 0 && index >= 0 && index < texts.Count && Same(texts[index], text)) return index;
         int n = 0, first = -1;
         for (int i = 0; i < texts.Count; i++)
             if (Same(texts[i], text)) { if (first < 0) first = i; if (occurrence > 0 && ++n == occurrence) return i; else if (occurrence <= 0) return first; }
+        missing = true;
         if (n == 0) problem = $"no item \"{text}\" in the list";
         else problem = $"only {n} row{(n == 1 ? "" : "s")} \"{text}\", the recording used the {Ordinal(occurrence)}";
         return -1;

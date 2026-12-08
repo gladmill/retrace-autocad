@@ -474,4 +474,182 @@ public class SdiGuardTests
         Assert.True(SdiGuard.TypesThroughCommand(single: false, wasUnderSdi: true, () => true));    // SDI was set back to 0: the document keeps the SDI way
         Assert.False(SdiGuard.TypesThroughCommand(single: false, wasUnderSdi: true, () => false));  // not the active document: a command cannot be started in it
     }
+
+    // ---- setting sdiDiscardChanges (SdiGuard.Decide) ----
+
+    [Fact]
+    public void Discard_setting_off_gives_the_refusal_with_the_setting_as_a_fourth_way_out()
+    {
+        Fresh();
+        var d = SdiGuard.Decide(true, false, true, new[] { ("Plan.dwg", true) });
+        Assert.Empty(d.Discard);
+        Assert.Equal("SDI is on (single document interface) and Plan.dwg has unsaved changes: the test opens its own drawing, which would replace it. "
+                   + "Save it, reopen its file to discard the changes, set SDI to 0, or turn on the setting \"sdiDiscardChanges\" in the Retrace settings, then run the test again.", d.Refusal);
+    }
+
+    [Fact]
+    public void Where_discarding_is_not_allowed_the_refusal_is_the_old_text_and_never_discards()
+    {
+        Fresh();
+        var expected = "SDI is on (single document interface) and Plan.dwg has unsaved changes: the test opens its own drawing, which would replace it. "
+                     + "Save it, or reopen its file to discard the changes, or set SDI to 0, then run the test again.";
+        Assert.Equal(expected, SdiGuard.Refusal(true, new[] { ("Plan.dwg", true) }));
+        foreach (var setting in new[] { false, true })
+        {
+            var d = SdiGuard.Decide(true, setting, allowDiscard: false, new[] { ("Plan.dwg", true) });   // a replay's open step, a suite's restore at its end
+            Assert.Equal(expected, d.Refusal);
+            Assert.Empty(d.Discard);
+        }
+    }
+
+    [Fact]
+    public void Several_open_drawings_are_never_discarded_the_test_refuses()
+    {
+        Fresh();
+        var two = SdiGuard.Decide(true, true, true, new[] { ("A.dwg", true), ("B.dwg", true) });
+        Assert.Empty(two.Discard);
+        Assert.NotNull(two.Refusal);
+        Assert.Contains("A.dwg, B.dwg", two.Refusal);
+        Assert.DoesNotContain("turn on the setting", two.Refusal);   // it is on: the text must not advise it
+        var oneModifiedOneClean = SdiGuard.Decide(true, true, true, new[] { ("A.dwg", true), ("B.dwg", false) });
+        Assert.Empty(oneModifiedOneClean.Discard);   // another drawing is open, so none is being replaced
+        Assert.NotNull(oneModifiedOneClean.Refusal);
+    }
+
+    [Fact]
+    public void Discard_setting_on_names_the_persons_modified_drawing_and_does_not_refuse()
+    {
+        Fresh();
+        var d = SdiGuard.Decide(true, true, true, new[] { (@"C:\Work\Plan.dwg", true) });
+        Assert.Null(d.Refusal);
+        Assert.Equal(new[] { @"C:\Work\Plan.dwg" }, d.Discard);
+    }
+
+    [Fact]
+    public void Discard_setting_on_leaves_clean_drawings_alone()
+    {
+        Fresh();
+        var d = SdiGuard.Decide(true, true, true, new[] { (@"C:\Work\Plan.dwg", false) });
+        Assert.Null(d.Refusal);
+        Assert.Empty(d.Discard);
+        Assert.Same(SdiDecision.Nothing, SdiGuard.Decide(true, true, true, Array.Empty<(string, bool)>()));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void With_SDI_0_nothing_is_refused_or_discarded_whatever_the_setting_says(bool setting)
+    {
+        Fresh();
+        var d = SdiGuard.Decide(false, setting, true, new[] { ("A.dwg", true), ("B.dwg", true) });
+        Assert.Null(d.Refusal);
+        Assert.Empty(d.Discard);
+    }
+
+    [Fact]
+    public void Discard_setting_never_discards_the_tests_own_drawing()
+    {
+        var own = Fresh();
+        own.Created(OwnDwg);
+        own.BeginRun();   // its unsaved changes are the run's: they are saved, not discarded
+        var d = SdiGuard.Decide(true, true, true, new[] { (OwnDwg, true) });
+        Assert.Null(d.Refusal);
+        Assert.Empty(d.Discard);
+        Assert.True(SdiGuard.SaveOwnBeforeOpen(true, OwnDwg));
+    }
+
+    [Fact]
+    public void With_an_own_drawing_open_beside_a_persons_modified_one_nothing_is_discarded()
+    {
+        var own = Fresh();
+        own.Created(OwnDwg);
+        own.BeginRun();
+        var d = SdiGuard.Decide(true, true, true, new[] { (OwnDwg, true), (@"C:\Work\Plan.dwg", true) });
+        Assert.Empty(d.Discard);
+        Assert.NotNull(d.Refusal);
+        Assert.Contains("Plan.dwg", d.Refusal);
+    }
+
+    [Fact]
+    public void A_test_drawing_whose_end_of_run_save_failed_is_a_persons_and_is_discarded_when_the_setting_is_on()
+    {
+        var own = Fresh();
+        own.Created(OwnDwg);
+        own.BeginRun();
+        own.EndRun(OwnDwg, saved: false);
+        var d = SdiGuard.Decide(true, true, true, new[] { (OwnDwg, true) });
+        Assert.Null(d.Refusal);
+        Assert.Equal(new[] { OwnDwg }, d.Discard);
+    }
+
+    [Fact]
+    public void The_discard_note_names_the_drawing_and_the_setting()
+    {
+        Assert.Equal("SDI: the unsaved changes in Plan.dwg were discarded (setting \"sdiDiscardChanges\" is on)", SdiGuard.DiscardNote("Plan.dwg"));
+    }
+
+    [Fact]
+    public void A_failed_discard_gives_a_refusal_with_the_reason_and_still_names_the_ways_out()
+    {
+        var m = SdiGuard.DiscardFailed(new[] { "Plan.dwg" }, "acdb25.dll has no acdbSetDbmod export");
+        Assert.Contains("Plan.dwg", m);
+        Assert.Contains("unsaved changes", m);
+        Assert.Contains("acdbSetDbmod", m);
+        Assert.Contains("sdiDiscardChanges", m);
+        Assert.Contains("SDI to 0", m);
+    }
+
+    [Fact]
+    public void The_setting_defaults_to_off_and_is_in_the_recording_header_snapshot()
+    {
+        Assert.False(new RetraceSettings().SdiDiscardChanges);
+        var s = System.Text.Json.JsonSerializer.Deserialize<RetraceSettings>("{\"sdiDiscardChanges\":true}")!;
+        Assert.True(s.SdiDiscardChanges);
+        Assert.Equal(true, SettingsHeader.Snapshot(s)["sdiDiscardChanges"]);
+        Assert.Equal(false, SettingsHeader.Snapshot(new RetraceSettings())["sdiDiscardChanges"]);
+    }
+
+    [Fact]
+    public void A_test_asked_for_inside_another_programs_COM_call_under_SDI_starts_after_that_call()
+    {
+        // SDI, inside the call, asked for by a person, a script or the Retrace window: after the call
+        Assert.True(SdiGuard.StartsAfterComCall(single: true, inIncomingComCall: true, namedByRun: false, restartAge: null));
+        // not inside a call (the ribbon, the Retrace window, real keys): at once, as before
+        Assert.False(SdiGuard.StartsAfterComCall(true, false, false, null));
+        // SDI = 0: never
+        Assert.False(SdiGuard.StartsAfterComCall(false, true, false, null));
+        // a suite or training run's own test
+        Assert.False(SdiGuard.StartsAfterComCall(true, true, true, null));
+        // the restart itself, with no call being answered: at once
+        Assert.False(SdiGuard.StartsAfterComCall(true, false, false, TimeSpan.FromSeconds(1)));
+        // the restart, while another call is being answered: once more while it is young, never past the wait (no endless putting off)
+        Assert.True(SdiGuard.StartsAfterComCall(true, true, false, TimeSpan.FromSeconds(1)));
+        Assert.False(SdiGuard.StartsAfterComCall(true, true, false, SdiGuard.ComCallWait));
+        Assert.False(SdiGuard.StartsAfterComCall(true, true, false, SdiGuard.ComCallWait + TimeSpan.FromSeconds(5)));
+    }
+
+    [Fact]
+    public void Under_SDI_the_replay_begins_only_after_the_new_drawing_has_stayed_quiet()
+    {
+        Assert.True(SdiGuard.Settled(single: false, TimeSpan.Zero));                       // SDI = 0: at once, as before
+        Assert.False(SdiGuard.Settled(single: true, TimeSpan.Zero));
+        Assert.False(SdiGuard.Settled(true, SdiGuard.StartSettle - TimeSpan.FromMilliseconds(1)));
+        Assert.True(SdiGuard.Settled(true, SdiGuard.StartSettle));
+        Assert.True(SdiGuard.StartSettle >= TimeSpan.FromMilliseconds(500));               // long enough for the start-up to begin (it began within about 0.3 s in every run seen)
+    }
+
+    [Fact]
+    public void Unknown_commands_during_the_drawings_start_up_become_one_note()
+    {
+        Assert.Null(SdiGuard.StartupNote(Array.Empty<string>()));
+        var one = SdiGuard.StartupNote(new[] { "CONTROL" })!;
+        Assert.Contains("the unknown command \"CONTROL\"", one);
+        Assert.Contains("before the replay began", one);
+        Assert.Contains("The replay had sent nothing yet", one);
+        Assert.Contains("most likely", one);
+        Assert.StartsWith("SDI: ", one);
+        var two = SdiGuard.StartupNote(new[] { "CONTROL", "control", "25" })!;       // the same name twice is said once
+        Assert.Contains("the unknown commands \"CONTROL\", \"25\"", two);
+        Assert.Contains("an unknown command", SdiGuard.StartupNote(new[] { "" })!);   // AutoCAD gave no name
+    }
 }

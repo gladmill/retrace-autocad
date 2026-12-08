@@ -49,6 +49,11 @@ sealed partial class DialogAutoFiller
         /// <summary>When each value was first tried on its own tab: its controls timeout runs from there, whatever tabs were shown meanwhile.</summary>
         public readonly DateTime[] Since;
         public bool Pressed;
+        /// <summary>The notes of this segment about the recorded `state`: fields that differ and were left (<see cref="DialogState.DifferNote"/>), selections that could not be put back. <c>OthersLooked</c>: the fields were compared already.</summary>
+        public readonly List<string> Notes = new(); public bool OthersLooked;
+        /// <summary>The selections of `state` (index into <see cref="DialogSegment.Selections"/>) that are right or noted: not looked at again. <c>FinalSince</c>: when the look before the press began. <c>Said</c>: the put-back lines already printed (an entry and the moment), so a selection that does not stay is said once, not at every tick. <c>Order</c>: the first look before the recorded changes (<see cref="SelectionOrder"/>).</summary>
+        public readonly HashSet<int> Settled = new(), Put = new(); public DateTime FinalSince;
+        public readonly HashSet<(int, bool)> Said = new(); public SelectionOrder? Order;
         /// <summary>The tree ticks of this segment, applied through one applier per tree.</summary>
         public readonly DialogFill.TickSession Ticks;
         public Run(IReadOnlyList<FieldChange> values) { Results = values.Select(v => FieldFillResult.Missing(v.Label)).ToList(); Since = new DateTime[values.Count]; Ticks = new DialogFill.TickSession(values); }
@@ -76,6 +81,110 @@ sealed partial class DialogAutoFiller
     int _switches;
     string? _pendingTab;
     readonly List<(IntPtr Tab, int Item, string Text)> _tabsShown = new();   // the tab switches of the current segment (a Tdoc picture boxes them)
+
+    /// <summary>Where a line for the person goes (the command line); set by the replayer, and handed on to a filler of a nested dialog.</summary>
+    public Action<string>? Report { get; init; }
+    void Say(string line) { Log.Info(line); try { Report?.Invoke("  " + line + "\n"); } catch { /* a line that cannot be shown is in the log */ } }
+
+    /// <summary>The recorded selection as the words of a message: a tree's path, the items of a list view, a list box's text.</summary>
+    static string RecordedText(FieldChange c) => c.Kind == ListSelection.Kind ? ListSelection.Format(ListSelection.ItemsOf(c)) : c.After;
+
+    void NoteState(string text) { Cur.Notes.Add(text); Say("note: " + text); }
+
+    /// <summary>The recorded `state` entries the replay does not put back (<paramref name="others"/>): those that differ from the dialog as it is now are named once per segment (a note; nothing is changed, the verdict
+    /// is not touched). <paramref name="match"/> finds the live fields, <paramref name="live"/> gives the live value of a matched one (null = not readable).</summary>
+    void NoteOthers(IReadOnlyList<FieldChange> others, Func<IReadOnlyList<FieldChange>, int[]> match, Func<int, FieldChange, string?> live)
+    {
+        var run = Cur;
+        if (run.OthersLooked) return;
+        run.OthersLooked = true;
+        var list = others.Where(o => !(o.Kind == ListSelection.Kind && ListSelection.IsNotRecorded(o.After))).ToList();
+        if (list.Count == 0) return;
+        var at = match(list);
+        var names = new List<string>();
+        for (int i = 0; i < list.Count; i++)
+            if (at[i] >= 0 && live(at[i], list[i]) is { } cur && !FillMatcher.Satisfied(list[i], cur)) names.Add(list[i].Label);
+        if (DialogState.DifferNote(names, Seg.Button == null) is { } note) NoteState("fields " + note);
+    }
+
+    /// <summary>Compares the selections of the segment's `state` with the dialog and puts back the ones that differ (<see cref="DialogState"/>: trees, then list views, then list boxes). <paramref name="moment"/>
+    /// BeforeChanges: a quiet first try (what cannot be done now is looked at again before the press). BeforePress: the last look: a selection that cannot be put back because its control or its item is not there,
+    /// or because the control is disabled, is noted and the test goes on (an item or control that is not there yet is waited for until the controls timeout); one whose control and item are there and that
+    /// still cannot be set stops the replay for a person, as a recorded change that cannot be set does. Never shows another tab page. Returns true when the press may go on, false to look again on the next tick
+    /// (or when the replay gave up: <see cref="State"/> is then GaveUp).</summary>
+    /// <param name="only">the entries to look at (the first look); null = all</param>
+    /// <param name="setNow">gets the entries that had to be set (the first look reads them back at the next tick)</param>
+    bool PutBackSelections(Win32Scan scan, DialogState.Moment moment, DateTime now, IReadOnlyList<int>? only = null, HashSet<int>? setNow = null)
+    {
+        var sel = Seg.Selections;
+        if (sel.Count == 0) return true;
+        var run = Cur;
+        bool last = moment == DialogState.Moment.BeforePress;
+        if (last && run.FinalSince == default) run.FinalSince = now;
+        bool expired = last && now - run.FinalSince > ControlsTimeout, pending = false, touched = false;
+        var live = scan;
+        foreach (var i in only ?? Enumerable.Range(0, sel.Count).ToList())
+        {
+            if (run.Settled.Contains(i)) continue;
+            var c = sel[i];
+            // a selection on a page that is not showing is not looked for (no page is shown for `state`)
+            var tab = FillMatcher.TabOfChange(c);
+            bool showing = tab.Length == 0 || TabPlan.Next(tab, live.Tabs).Action == TabAction.Done;
+            if (touched) { live = Scan(_dlg, readTicks: false); touched = false; }
+            var at = showing ? FillMatcher.Match(sel, live.Fields.Select(LiveField.Of).ToList())[i] : -1;
+            bool found = at >= 0 && live.Handles[at].Count > 0;
+            string? cur = found ? DialogFill.LiveValue(live, at, c) : null;
+            string shown = found ? DialogFill.LiveShown(live, at, c) ?? cur ?? "" : "";
+            bool same = found && cur != null && FillMatcher.Satisfied(c, cur);
+            bool enabled = found && Native.IsEnabled(live.Handles[at][0]);
+            var what = DialogState.Decide(found, enabled, same);
+            if (what == DialogState.PutBackKind.Same) { if (last) run.Settled.Add(i); continue; }
+            if (what != DialogState.PutBackKind.Set)
+            {
+                if (!last) continue;
+                if (what == DialogState.PutBackKind.ControlMissing && showing && !expired) { pending = true; continue; }   // the control may not be there yet
+                run.Settled.Add(i); NoteState(DialogState.NotPutBack(what, false, c.Kind, c.Label, RecordedText(c), shown));
+                continue;
+            }
+            if (last && expired && run.Put.Contains(i)) { GiveUp(DialogState.PutBackFailed(c.Label, RecordedText(c), "the selection did not stay")); return false; }
+            var err = DialogFill.ApplyWin32(live.Fields[at], live.Handles[at], c, run.Ticks, takeFocus: true);
+            if (err == null)
+            {
+                touched = true;
+                if (last) { run.Put.Add(i); pending = true; } else setNow?.Add(i);
+                if (run.Said.Add((i, last))) Say(DialogState.PutBack(c.Label, RecordedText(c), shown));
+                continue;   // looked at again (read back) on the way to the press
+            }
+            // before the changes: the item may not be there YET (a list that fills a moment after the dialog shows): looked at again at the next ticks, as one that was set is (SelectionOrder.MaxReadBacks)
+            if (!last) { setNow?.Add(i); continue; }
+            // the item is not there: a list view says so from its plan (text, occurrence, blank row), a tree and a list box by the words of their own "no item" / "no entry"
+            bool gone = c.Kind == ListSelection.Kind ? MenuListView.ItemsMissing(live.Handles[at][0], ListSelection.ItemsOf(c)) : DialogState.IsMissingItem(err);
+            if (gone)
+            {
+                if (!expired) { pending = true; continue; }   // a list that refills: waited for
+                run.Settled.Add(i); NoteState(DialogState.NotPutBack(what, true, c.Kind, c.Label, RecordedText(c), shown));
+                continue;
+            }
+            GiveUp(DialogState.PutBackFailed(c.Label, RecordedText(c), err));
+            return false;
+        }
+        return !pending;
+    }
+
+    /// <summary>The selections whose control is on the page that is showing now (never a page shown for `state`): where the first look may be made at this tick.</summary>
+    List<int> LookableSelections(Win32Scan scan)
+    {
+        var sel = Seg.Selections;
+        var map = FillMatcher.Match(sel, scan.Fields.Select(LiveField.Of).ToList());
+        var list = new List<int>();
+        for (int i = 0; i < sel.Count; i++)
+        {
+            var tab = FillMatcher.TabOfChange(sel[i]);
+            bool showing = tab.Length == 0 || TabPlan.Next(tab, scan.Tabs).Action == TabAction.Done;
+            if (showing && map[i] >= 0 && scan.Handles[map[i]].Count > 0) list.Add(i);
+        }
+        return list;
+    }
 
     public Phase State { get; private set; } = Phase.Seek;
     /// <summary>Parallel to the dialog's recorded values (in segment order; empty when only Cancel is pressed).</summary>
@@ -105,6 +214,7 @@ sealed partial class DialogAutoFiller
         _mode = mode; _title = dialog.DialogTitle; _source = dialog.ValuesSource; _closedWith = dialog.ClosedWith; _main = main; _dlg = window; _ignore = ignore;
         _segments = DialogSegments.Of(dialog, closingValues: mode == AutoMode.Ok); _recordedParts = dialog.Unsupported;
         _runs = _segments.Select(s => new Run(s.Values)).ToList();
+        foreach (var k in _segments.SelectMany(g => g.Conflicts).Distinct()) Log.Info($"state: the change of {k} in the test wins over its state entry");
     }
 
     public bool Finished => State is Phase.Clicked or Phase.GaveUp;
@@ -191,6 +301,19 @@ sealed partial class DialogAutoFiller
             if (scan.Buttons.Count == 0) { if (expired) GiveUp("no buttons to read in the dialog"); return; }
             Close(scan, now);
             return;
+        }
+        // the selections of the recording's `state` are put back before the recorded changes are applied (the changes may depend on them), at every tick for the ones whose control is on the page showing and
+        // that were not looked at yet (a page that shows later gets its look before its values are applied; a page is never shown for `state`). When something was set the changes wait a tick: the next tick reads it back.
+        if (Seg.Selections.Count > 0 && scan.Fields.Count > 0)
+        {
+            var order = Cur.Order ??= new SelectionOrder(Seg.Selections, Seg.Values);
+            var now0 = order.LookNow(LookableSelections(scan));
+            if (now0.Count > 0)
+            {
+                var setNow = new HashSet<int>();
+                PutBackSelections(scan, DialogState.Moment.BeforeChanges, now, now0, setNow);
+                if (!order.Looked(now0, setNow)) return;
+            }
         }
         if (values.Count == 0)
         {
@@ -314,6 +437,8 @@ sealed partial class DialogAutoFiller
         // the click was made on a tab: its button is on that page (or it was pressed with that tab showing)
         if (!EnsureTab(scan, seg.Tab, now)) { if (State != Phase.GaveUp) State = Phase.Verify; return; }   // looked at again on the next tick
         if (seg.Menu != null) { PressMenu(scan, now); return; }
+        if (!PutBackSelections(scan, DialogState.Moment.BeforePress, now)) { if (State != Phase.GaveUp) State = Phase.Verify; return; }   // the last look at the recorded selections; the next tick presses
+        NoteOthers(Seg.Others, o => FillMatcher.Match(o, scan.Fields.Select(LiveField.Of).ToList()), (m, o) => DialogFill.LiveValue(scan, m, o));   // compared once the press's page shows and the selections are in place (a selection can change a field beside it)
         int want = Math.Max(1, seg.ButtonIndex);
         var target = IntPtr.Zero;
         ToolbarButton toolbar = default;
@@ -412,7 +537,7 @@ sealed partial class DialogAutoFiller
                 GiveUp($"pressing {seg.Button} opened the dialog \"{Native.TitleOf(nested)}\", the recording has \"{rec.DialogTitle}\"");
                 return;
             }
-            _child = new DialogAutoFiller(mode, rec, _main, nested, _ignore);
+            _child = new DialogAutoFiller(mode, rec, _main, nested, _ignore) { Report = Report };
             _nestedUsed++; _lastNested = nested;
             State = Phase.Nested;
             return;
@@ -476,6 +601,8 @@ sealed partial class DialogAutoFiller
         bool ok = _mode != AutoMode.Cancel;
         // closed with OK from the tab the person closed it from (the page that checks its input is the one showing)
         if (!EnsureTab(scan, Seg.Tab, now)) { if (State != Phase.GaveUp) State = Phase.Verify; return; }
+        if (!PutBackSelections(scan, DialogState.Moment.BeforePress, now)) { if (State != Phase.GaveUp) State = Phase.Verify; return; }
+        NoteOthers(Seg.Others, o => FillMatcher.Match(o, scan.Fields.Select(LiveField.Of).ToList()), (m, o) => DialogFill.LiveValue(scan, m, o));   // compared once the press's page shows and the selections are in place (a selection can change a field beside it)
         if (BeforeClose != null && !BeforeClose(ShotOf(scan, ok))) return;   // tried again on the next tick
         Cur.Statics = ReadStatics(_dlg);
         if (DialogFill.CloseWin32(_dlg, scan, ok, out _)) { State = Phase.Clicked; _at = DateTime.Now; }
@@ -535,7 +662,7 @@ sealed partial class DialogAutoFiller
             {
                 Button = _segments[i].Button, Status = status,
                 Message = failed ? Note ?? string.Join("; ", run.Results.Where(r => r.Status != FieldFillResult.Applied).Select(r => r.Label + " " + r.Status + (r.Message != null ? " (" + r.Message + ")" : ""))) : _unverified.Contains(i) ? "unverified: the menu command changed no field, text or window the replay could see" : null,
-                Note = PartsNote(),
+                Note = string.Join("; ", new[] { PartsNote() }.Concat(run.Notes).Where(x => x != null)) is { Length: > 0 } segNote ? segNote : null,
                 Fields = run.Results.Count > 0 && status is not (SegmentResult.NotRun or SegmentResult.Person) ? run.Results : null,
                 Statics = run.Statics is { Count: > 0 } ? run.Statics : null,
                 Nested = run.Nested.Count > 0 ? run.Nested : null,

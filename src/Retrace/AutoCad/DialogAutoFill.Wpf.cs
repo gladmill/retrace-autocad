@@ -78,6 +78,7 @@ sealed partial class DialogAutoFiller
 
     void FinishWpf(WpfPalette.Scan scan, DateTime now)
     {
+        NoteOthers(Seg.Others.Concat(Seg.Selections).ToList(), o => FillMatcher.Match(o, scan.Fields.Select(LiveField.Of).ToList()), (m, o) => scan.Fields[m].Value);   // a WPF dialog puts nothing back: its selections are only compared
         if (Seg.Button == null) CloseWpf(scan, now); else PressWpf(scan, now);
     }
 

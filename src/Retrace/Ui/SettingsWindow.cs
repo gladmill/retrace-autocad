@@ -29,6 +29,7 @@ sealed class SettingsWindow : Window
     readonly CheckBox _captureRibbon = new() { Content = "Build Docs captures every ribbon tab first (pictures, not wireframes)", Margin = new Thickness(0, 6, 0, 0), ToolTip = "Shows each tab, hidden and contextual ones too, for a moment and saves what AutoCAD draws in the captures folder. Takes a few minutes; leave AutoCAD as it is meanwhile." };
     readonly CheckBox _allWorkspaces = new() { Content = "...and switch through the other workspaces for their own tabs (unsaved workspace changes are lost)", Margin = new Thickness(18, 4, 0, 0), ToolTip = "3D Modeling's Solid, Mesh... are only loaded in their workspace. Going back reloads your workspace as saved. Not done while WSAUTOSAVE is on." };
     readonly CheckBox _loadedCuix = new() { Content = "Docs also cover the customization files AutoCAD has loaded (.cuix, partials, enterprise)", Margin = new Thickness(0, 6, 0, 0), ToolTip = "Besides the .cuix / .cui files in the source folder: the main customization file, its partials and the enterprise file, as loaded when RETRACEDOCS runs." };
+    readonly CheckBox _sdiDiscard = new() { Content = "Under SDI, throw away the unsaved changes of the open drawing when a test starts", Margin = new Thickness(0, 6, 0, 0), ToolTip = "Warning: unsaved work is lost, nothing is saved. With SDI = 1 a test replaces the open drawing. Off (default): the test refuses to start while that drawing has unsaved changes. On: when a test starts (Run test, a suite, a training run) and exactly one drawing is open, its unsaved changes are discarded, said on the command line and noted in the result, and the test starts. Not at a replay (RETRACEREPLAY, Step) and not when a suite puts your drawing back. No effect with SDI = 0. A test's own drawings are saved as before." };
     readonly CheckBox _uiPrompts = new() { Content = "Ask for names, files and folders in a window (Browse, recent places), not on the command line", Margin = new Thickness(0, 6, 0, 0), ToolTip = "The window stays on top of AutoCAD. Scripts, LISP and FILEDIA 0 still get the command line." };
     readonly CheckBox _showUi = new() { Content = "Run test opens rolled-up and auto-hidden palettes while it drives them", Margin = new Thickness(0, 6, 0, 0), ToolTip = "Moves the mouse over the palette (and back after) so you can watch the step. Off: the palette is filled while it stays hidden." };
     readonly CheckBox _review = new() { Content = "After Stop, show the checkpoints so you can rename them", Margin = new Thickness(0, 6, 0, 0), ToolTip = "Opens the checkpoints window when a recording with checkpoints stops. RETRACECHECKPOINTS opens it any time." };
@@ -129,6 +130,8 @@ sealed class SettingsWindow : Window
         root.Children.Add(_review);
         _showUi.IsChecked = current.ShowDrivenUi;
         root.Children.Add(_showUi);
+        _sdiDiscard.IsChecked = current.SdiDiscardChanges;
+        root.Children.Add(_sdiDiscard);
         _uiPrompts.IsChecked = current.UiPrompts;
         root.Children.Add(_uiPrompts);
         _loadedCuix.IsChecked = current.LoadedCustomization;
@@ -443,6 +446,7 @@ sealed class SettingsWindow : Window
         _review.IsChecked = true;
         _showUi.IsChecked = true;
         _uiPrompts.IsChecked = false;
+        _sdiDiscard.IsChecked = false;
         _loadedCuix.IsChecked = true;
         _captureRibbon.IsChecked = true;
         _allWorkspaces.IsChecked = false;
@@ -487,7 +491,7 @@ sealed class SettingsWindow : Window
     /// <summary>Every control's value as one text, for the unsaved-changes check. It reads the controls as they are, with no validation.</summary>
     string RawState() => SettingsClose.State(new object?[]
     {
-        _rows.Select(r => r.Box.Text), _shots.IsChecked, _dialogValues.IsChecked, _autoFill.IsChecked, _review.IsChecked, _showUi.IsChecked, _uiPrompts.IsChecked, _loadedCuix.IsChecked,
+        _rows.Select(r => r.Box.Text), _shots.IsChecked, _dialogValues.IsChecked, _autoFill.IsChecked, _review.IsChecked, _showUi.IsChecked, _sdiDiscard.IsChecked, _uiPrompts.IsChecked, _loadedCuix.IsChecked,
         _captureRibbon.IsChecked, _allWorkspaces.IsChecked, _statusBoard.IsChecked, _showClickArrows.IsChecked, _testDocArrows.IsChecked, _docx.IsChecked, _xlsx.IsChecked,
         _tdocFront.IsChecked, _tdocAnnotate.IsChecked, _tdocDelay.Text, _suiteTimeout.Text, _postZoom.SelectedIndex, _recordZoom.SelectedIndex, _shotMode.SelectedIndex, _tabPos.SelectedIndex, _startTab.SelectedIndex,
         _keyValue, _autoDetect.IsChecked, _checkModelSpace.IsChecked, _basicCheck.IsChecked, _basicItems.Select(b => b.Box.IsChecked), _behaviorBoxes.Select(b => b.Box.IsChecked),
@@ -532,6 +536,7 @@ sealed class SettingsWindow : Window
         s.AutoFillDialogs = _autoFill.IsChecked == true;
         s.ReviewCheckpoints = _review.IsChecked == true;
         s.ShowDrivenUi = _showUi.IsChecked == true;
+        s.SdiDiscardChanges = _sdiDiscard.IsChecked == true;
         s.PromptStyle = _uiPrompts.IsChecked == true ? PromptStyles.Ui : PromptStyles.CommandLine;
         s.LoadedCustomization = _loadedCuix.IsChecked == true;
         s.CaptureRibbon = _captureRibbon.IsChecked == true;

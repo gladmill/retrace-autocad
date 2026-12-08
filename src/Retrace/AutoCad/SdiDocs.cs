@@ -474,19 +474,107 @@ static class SdiDocs
     /// <summary>A blank drawing under SDI: the template copy, opened.</summary>
     public static Document OpenBlankCopy() => Open(NewTemplateCopy(), true);
 
-    /// <summary>Under SDI, before a test opens a drawing: why it must not (the drawing that would be replaced has unsaved changes of a person, see
-    /// <see cref="Retrace.Core.SdiGuard"/>), else null after saving the test's own earlier drawing. With SDI = 0 always null and nothing is done.</summary>
-    public static string? PrepareForOpen(bool? single = null)
+    /// <summary>A discard made for a test (setting <c>sdiDiscardChanges</c>): the drawing, the database the flag was cleared in (a pointer, compared before the flag is put back),
+    /// the flag's old value and the note the test's result keeps.</summary>
+    public sealed class DiscardRecord
     {
-        if (!(single ?? IsSingleNow())) return null;
+        public required Document Doc;
+        public required string Name;
+        public required IntPtr Database;
+        public required int OldValue;
+        public required string Note;
+    }
+
+    /// <summary>Under SDI, before a test opens a drawing: why it must not (the drawing that would be replaced has unsaved changes of a person, see
+    /// <see cref="Retrace.Core.SdiGuard"/>), else null after saving the test's own earlier drawing. With <paramref name="allowDiscard"/> (only <c>NewTestDocument</c>, the start
+    /// of a test) and the setting <c>sdiDiscardChanges</c> on, the unsaved changes of the one open drawing are discarded instead (<see cref="Discard"/>, added to
+    /// <paramref name="discards"/> so that the caller can put them back with <see cref="RestoreDiscards"/> when the test then does not start) and the test goes on, but
+    /// only when SDI is on now (the mode a run read may be out of date) and exactly one drawing is open; when discarding fails the answer is the refusal with the reason.
+    /// A suite's restore at its end and a replay's "open" step never discard. With SDI = 0 always null and nothing is done.</summary>
+    public static string? PrepareForOpen(bool? single = null, bool allowDiscard = false, List<DiscardRecord>? discards = null)
+    {
+        var sdi = single ?? IsSingleNow();
+        if (!sdi) return null;
         var open = new List<(string, bool)>();
+        var docs = new List<Document>();
         foreach (Document d in AcApp.DocumentManager)
         {
             open.Add((d.Name, IsModified(d)));
+            docs.Add(d);
         }
-        if (Retrace.Core.SdiGuard.Refusal(true, open) is { } refusal) return refusal;
+        var setting = false;
+        if (allowDiscard)
+        {
+            try { setting = Retrace.Core.RetraceSettings.Load().SdiDiscardChanges; } catch (Exception ex) { Log.Info($"SDI: settings not read for {Retrace.Core.SdiGuard.DiscardSetting}: {ex.Message}"); }
+        }
+        // the live mode counts: SDI may have been set to 0 since the run read it, and then no drawing is replaced
+        var decision = Retrace.Core.SdiGuard.Decide(true, setting, allowDiscard && (!setting || IsSingleNow()), open);   // (several open drawings: Decide refuses, it discards only when exactly one is open)
+        if (decision.Refusal is { } refusal) return refusal;
+        if (decision.Discard.Count > 0 && Discard(docs[0], discards) is { } failed) return failed;
         return SaveOwnDrawings(true);
     }
+
+    /// <summary>Throws away the unsaved changes of the drawing (setting <c>sdiDiscardChanges</c>): clears its database's modified flag so AutoCAD replaces it without asking; nothing is saved
+    /// (closing is no way under SDI, see <see cref="SaveOwnDrawings"/>). Only when the flag reads clear afterwards (<see cref="IsModified"/>) is it done (null); else the flag is put back
+    /// (<see cref="RestoreFlag"/>) and the refusal with the reason is returned. A discard is said on the command line and in the log, once.</summary>
+    static string? Discard(Document doc, List<DiscardRecord>? discards)
+    {
+        var name = doc.Name;
+        IntPtr db = IntPtr.Zero; var old = 0; string? reason = null; var called = false;
+        try { db = doc.Database.UnmanagedObject; old = AcdbSetDbmod(db, 0); called = true; }
+        catch (EntryPointNotFoundException) { reason = $"{AcDbDll} has no acdbSetDbmod export"; }
+        catch (DllNotFoundException) { reason = $"{AcDbDll} was not found"; }
+        catch (BadImageFormatException) { reason = $"{AcDbDll} is the wrong kind of library"; }
+        catch (Exception ex) { reason = ex.GetType().Name + ": " + ex.Message; }
+        var rec = new DiscardRecord { Doc = doc, Name = name, Database = db, OldValue = old != 0 ? old : 1, Note = Retrace.Core.SdiGuard.DiscardNote(name) };
+        if (reason == null) { try { if (IsModified(doc)) reason = "AutoCAD still reports the drawing as modified"; } catch (Exception ex) { reason = "the state could not be read back (" + ex.Message + ")"; } }
+        if (reason != null)
+        {
+            Log.Info($"SDI: the unsaved changes in {name} could not be discarded ({reason})");
+            if (called) RestoreFlag(rec);
+            return Retrace.Core.SdiGuard.DiscardFailed(new[] { name }, reason);
+        }
+        Log.Info(rec.Note);
+        try { doc.Editor.WriteMessage("\n" + rec.Note + "\n"); } catch (Exception) { }
+        discards?.Add(rec);
+        return null;
+    }
+
+    /// <summary>The test did not start after its discard: puts the flag back, but only into the same database of the drawing with the same name (a drawing that was opened over it is not written into). Says so on the
+    /// command line and in the log.</summary>
+    public static void RestoreDiscards(IEnumerable<DiscardRecord>? discards)
+    {
+        foreach (var r in discards ?? Enumerable.Empty<DiscardRecord>()) RestoreFlag(r);
+    }
+
+    static void RestoreFlag(DiscardRecord r)
+    {
+        try
+        {
+            // The same database AND the same drawing name: after the drawing was replaced, a later drawing's database can sit at the address the old one had.
+            string now; try { now = r.Doc.Name; } catch (Exception) { now = ""; }
+            if (r.Database == IntPtr.Zero || r.Doc.Database.UnmanagedObject != r.Database || !string.Equals(now, r.Name, StringComparison.OrdinalIgnoreCase))
+            {
+                Log.Info($"SDI: {r.Name} is not the drawing the changes were discarded in any more: nothing put back");
+                return;
+            }
+            AcdbSetDbmod(r.Database, r.OldValue);
+            var back = $"SDI: the test did not start: the changes in {Path.GetFileName(r.Name)} are back as unsaved changes";
+            Log.Info(back);
+            try { r.Doc.Editor.WriteMessage("\n" + back + "\n"); } catch (Exception) { }
+        }
+        catch (Exception ex) { Log.Info($"SDI: the unsaved-changes flag of {r.Name} could not be put back ({ex.Message})"); }
+    }
+
+#if NETFRAMEWORK
+    const string AcDbDll = "acdb24.dll";   // AutoCAD 2024: the same export is expected there; not run in AutoCAD 2024 yet
+#else
+    const string AcDbDll = "acdb25.dll";   // AutoCAD 2025 / 2026 (the name was read out of AutoCAD 2026's acdb25.dll)
+#endif
+
+    /// <summary>ObjectARX <c>acdbSetDbmod(AcDbDatabase*, int)</c>: sets the database's modified flag (0 = not modified) and returns the old value, which is what a restore writes back. Only the read-back of the document's state decides whether the discard worked.</summary>
+    [System.Runtime.InteropServices.DllImport(AcDbDll, EntryPoint = "?acdbSetDbmod@@YAHPEAVAcDbDatabase@@H@Z", CallingConvention = System.Runtime.InteropServices.CallingConvention.Cdecl)]
+    static extern int AcdbSetDbmod(IntPtr database, int value);
 
     /// <summary>Under SDI, saves the drawing a test opened itself earlier (<see cref="Retrace.Core.SdiGuard.SaveOwnBeforeOpen"/>, a temp file nobody works in): opening
     /// the next one over a changed drawing asks to save it, and a question nobody answers stops the run. (Closing it without saving is no way: under SDI

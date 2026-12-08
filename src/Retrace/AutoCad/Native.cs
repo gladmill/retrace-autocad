@@ -21,6 +21,22 @@ static class Native
         return pid == (uint)Environment.ProcessId ? h : IntPtr.Zero;
     }
 
+    [DllImport("ole32.dll")] static extern int CoGetCallContext(ref Guid riid, out IntPtr ppInterface);
+    static Guid _iidServerSecurity = new("0000013E-0000-0000-C000-000000000046");
+
+    /// <summary>This thread is answering a COM call that came from another program right now (an Automation client's <c>SendCommand</c>, for example): the call's context exists
+    /// for as long as the call has not returned, also inside a message loop the call runs. False for calls this plug-in makes itself, and when it cannot be told.</summary>
+    public static bool InIncomingComCall()
+    {
+        try
+        {
+            if (CoGetCallContext(ref _iidServerSecurity, out var p) != 0 || p == IntPtr.Zero) return false;
+            Marshal.Release(p);
+            return true;
+        }
+        catch (Exception) { return false; }
+    }
+
     [DllImport("user32.dll")] static extern bool IsWindow(IntPtr hWnd);
     /// <summary>The foreground window of any program (zero when none).</summary>
     public static IntPtr ForegroundWindow() => GetForegroundWindow();

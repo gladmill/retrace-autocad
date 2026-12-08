@@ -194,12 +194,13 @@ sealed class Replayer
     /// <param name="tdoc">a Tdoc run's pictures for this test (RETRACETDOC); null for a plain replay</param>
     /// <param name="finished">called once at the end of the run with its result (a Tdoc run starts the next test from it)</param>
     public static bool Start(List<Step> steps, ReplayMode mode, string sessionPath, DrawingDigest? initial, out string message, bool alert = false, bool interactive = false,
-        TdocCapture? tdoc = null, Action<ReplayResult>? finished = null, SuiteHook? suite = null, bool? single = null, bool ownStart = false, IReadOnlyList<System.Text.Json.JsonElement>? events = null, EvidenceCapture? evidence = null)
+        TdocCapture? tdoc = null, Action<ReplayResult>? finished = null, SuiteHook? suite = null, bool? single = null, bool ownStart = false, IReadOnlyList<System.Text.Json.JsonElement>? events = null, EvidenceCapture? evidence = null, IReadOnlyList<string>? startNotes = null)
     {
         if (Current != null) { message = "A replay is already running (close its window or press Stop)."; return false; }
         var doc = AcApp.DocumentManager.MdiActiveDocument;
         if (doc == null) { message = "No active drawing."; return false; }
         var r = new Replayer(steps, mode, doc, sessionPath, interactive, single ?? SdiDocs.IsSingleNow()) { _alert = alert, _tdoc = tdoc, _evidence = evidence, _finished = finished, _suite = suite, _ownStart = ownStart };
+        if (startNotes != null) r._warnings.AddRange(startNotes);   // what happened between opening the test's drawing and this start (RETRACERUN under SDI): kept in the result's message, the verdict is not touched
         Current = r;
         r.Begin(initial, events);
         message = $"Replaying {steps.Count} steps ({mode}).";
@@ -1142,6 +1143,7 @@ sealed class Replayer
         var at = _i;
         return new DialogAutoFiller(mode, step, main, ignore: _win.Handle)
         {
+            Report = Say,
             BeforeClose = tdoc != null ? shot => tdoc.DialogReady(at, shot, DateTime.Now)   // Tdoc: the picture of the filled dialog comes before OK
                 : evidence != null ? shot => evidence.DialogReady(at, shot.Dialog, DateTime.Now)   // evidence: the same moment
                 : null,

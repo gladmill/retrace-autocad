@@ -88,15 +88,19 @@ public static class ListSelection
     public static List<int>? Plan(IReadOnlyList<string> texts, IReadOnlyList<ListItem> items, out string? problem) => Plan(texts, items, out problem, null);
 
     /// <param name="warnings">gets a line for an item that resolves to a row an earlier item took (it is selected once, but the recording had two)</param>
-    public static List<int>? Plan(IReadOnlyList<string> texts, IReadOnlyList<ListItem> items, out string? problem, List<string>? warnings)
+    public static List<int>? Plan(IReadOnlyList<string> texts, IReadOnlyList<ListItem> items, out string? problem, List<string>? warnings) =>
+        Plan(texts, items, out problem, warnings, out _);
+
+    /// <param name="missing">true when the reason is that an item is not in the list (by text, occurrence or blank row); false for any other reason (a blank item written by hand has no row).</param>
+    public static List<int>? Plan(IReadOnlyList<string> texts, IReadOnlyList<ListItem> items, out string? problem, List<string>? warnings, out bool missing)
     {
-        problem = null;
+        problem = null; missing = false;
         var rows = new List<int>();
         foreach (var item in items)
         {
             if (item.Text.Trim().Length == 0 && item.Row < 0) { problem = "a blank item has no row in the recording (it was written by hand without items)"; return null; }
-            var row = ListViewRows.Resolve(texts, item.Text, item.Occurrence, item.Row, out problem);
-            if (row < 0) { problem ??= $"no item \"{item.Text}\" in the list"; return null; }
+            var row = ListViewRows.Resolve(texts, item.Text, item.Occurrence, item.Row, out problem, out var gone);
+            if (row < 0) { problem ??= $"no item \"{item.Text}\" in the list"; missing = gone; return null; }
             if (rows.Contains(row)) warnings?.Add($"\"{Label(item)}\" is row {row} again: the recording had two items that are one row here");
             else rows.Add(row);
         }

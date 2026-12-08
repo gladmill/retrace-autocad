@@ -14,6 +14,12 @@ public sealed record DialogSegment(IReadOnlyList<FieldChange> Values, string? Bu
     /// <summary>A button of a toolbar: <see cref="ButtonId"/> is its command id. (The id of a push button is information only.)</summary>
     public bool IsToolbar => Button != null && Kind == DialogClickKinds.Toolbar;
     public int ButtonId { get; init; }
+    /// <summary>The selections of the recording's `state` the replay puts back before the recorded <see cref="Values"/> are applied and again before the button is pressed (<see cref="DialogState.Selections"/>); not part of <see cref="Values"/>, so no count of values or pause message includes them.</summary>
+    public IReadOnlyList<FieldChange> Selections { get; init; } = Array.Empty<FieldChange>();
+    /// <summary>The recorded `state` entries the replay only compares with the dialog and names when they differ (<see cref="DialogState.Others"/>).</summary>
+    public IReadOnlyList<FieldChange> Others { get; init; } = Array.Empty<FieldChange>();
+    /// <summary>Keys that are in both the recorded changes and `state` (our recorder never writes that): the change wins; the replay logs them (<see cref="DialogState.Conflicts"/>).</summary>
+    public IReadOnlyList<string> Conflicts { get; init; } = Array.Empty<string>();
     /// <summary>"press Add" / "double-click A › B in Tree".</summary>
     public string Phrase => Menu != null ? Menu.Phrase() : DialogClickKinds.Phrase(Kind, Button ?? "", Path, TreeLabel);
 }
@@ -38,9 +44,25 @@ public static class DialogSegments
     public static List<DialogSegment> Of(Step dialog, bool closingValues)
     {
         var list = new List<DialogSegment>();
-        foreach (var c in dialog.Clicks) list.Add(new DialogSegment(c.Values, c.Button, c.Index, c.Nested, c.Tab, c.Kind, c.Tree, c.Path, c.TreeLabel, c.OnDown, c.Menu) { ButtonId = c.Id });
+        foreach (var c in dialog.Clicks)
+        {
+            bool menu = c.Menu != null, dbl = c.Kind == DialogClickKinds.DoubleClick;   // a context menu choice carries no state; a double-click selects its own item
+            list.Add(new DialogSegment(c.Values, c.Button, c.Index, c.Nested, c.Tab, c.Kind, c.Tree, c.Path, c.TreeLabel, c.OnDown, c.Menu)
+            {
+                ButtonId = c.Id,
+                Selections = menu ? Array.Empty<FieldChange>() : DialogState.Selections(c.FieldState, c.Values, dbl),
+                Others = menu ? Array.Empty<FieldChange>() : DialogState.Others(c.FieldState, c.Values, dbl),
+                Conflicts = menu ? Array.Empty<string>() : DialogState.Conflicts(c.FieldState, c.Values),
+            });
+        }
         // closed with Cancel the page showing does not matter (and is not shown first); closed with OK the dialog is left from the page the person left it from
-        list.Add(new DialogSegment(closingValues && dialog.Values != null ? dialog.Values : new List<FieldChange>(), null, 1, new List<Step>(), closingValues ? dialog.CloseTab ?? "" : ""));
+        var closing = closingValues && dialog.Values != null;
+        list.Add(new DialogSegment(closing ? dialog.Values! : new List<FieldChange>(), null, 1, new List<Step>(), closingValues ? dialog.CloseTab ?? "" : "")
+        {
+            Selections = closing ? DialogState.Selections(dialog.FieldState, dialog.Values) : Array.Empty<FieldChange>(),
+            Others = closing ? DialogState.Others(dialog.FieldState, dialog.Values) : Array.Empty<FieldChange>(),
+            Conflicts = closing ? DialogState.Conflicts(dialog.FieldState, dialog.Values) : Array.Empty<string>(),
+        });
         return list;
     }
 
