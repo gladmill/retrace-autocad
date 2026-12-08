@@ -38,7 +38,7 @@ sealed partial class DialogWatch
     }
 
     /// <summary>The dialog read for a press: the scan, the static texts, and the fields changed so far (before the press' handler).</summary>
-    public sealed record Snap(DialogReader.Win32Scan? Basis, List<DialogStatic> Statics, List<FieldChange> Changes, int Read);
+    public sealed record Snap(DialogReader.Win32Scan? Basis, List<DialogStatic> Statics, List<FieldChange> Changes, int Read, List<DialogField>? State = null);
 
     public sealed class Entry : IStackEntry
     {
@@ -92,7 +92,7 @@ sealed partial class DialogWatch
     /// the one showing for a button outside the tabs (""/none in a dialog without tabs).</summary>
     public sealed record Click(int ForN, string Button, int Id, int Index, List<FieldChange> Changes, int Read, List<DialogStatic> Statics, string Tab = "",
         string Kind = DialogClickKinds.Click, string Tree = "", string Path = "", string TreeLabel = "", bool OnDown = false, Retrace.Core.MenuChoice? Menu = null,
-        IntPtr Dialog = default, ScreenRect? Rect = null);
+        IntPtr Dialog = default, ScreenRect? Rect = null, List<DialogField>? State = null);
 
     /// <summary>A left click on an item of a tree, a list view or a list box of a tracked Win32 dialog (not a push button, not a double-click): <paramref name="Kind"/> tree | listview | list, the field's label, the item's text (a
     /// tree item's path) and its rectangle on the screen, read before the control reacted. Only its picture matters: the value it set is read as ever.</summary>
@@ -106,7 +106,7 @@ sealed partial class DialogWatch
 
     /// <summary>ParentN: the <c>for</c> of the dialog this one was opened from (null: it was opened with no other tracked dialog open). Statics: the static texts of the last read
     /// that asked for them. ClosedBy: with <c>closedWith</c> "click", the button whose click closed the dialog. CloseTab: the tab showing when it closed (null: it has no tabs).</summary>
-    public sealed record Result(int ForN, string? Title, string Source, List<FieldChange> Changes, int Read, string? ClosedWith, int? ParentN = null, List<DialogStatic>? Statics = null, string? ClosedBy = null, string? CloseTab = null, List<string>? Truncated = null, List<Retrace.Core.WpfPresses.Unsupported>? Parts = null);
+    public sealed record Result(int ForN, string? Title, string Source, List<FieldChange> Changes, int Read, string? ClosedWith, int? ParentN = null, List<DialogStatic>? Statics = null, string? ClosedBy = null, string? CloseTab = null, List<string>? Truncated = null, List<Retrace.Core.WpfPresses.Unsupported>? Parts = null, List<DialogField>? State = null);
 
     readonly DialogStack<Entry> _stack = new();
     readonly HashSet<IntPtr> _notNested = new();   // windows that opened over a dialog but could not be recorded: looked at once
@@ -567,7 +567,7 @@ sealed partial class DialogWatch
         var dbl = p.Kind == DialogClickKinds.DoubleClick;
         var click = new Click(e.ForN, p.Text, p.Id, dbl || basis == null || p.Menu != null ? 1 : DialogReader.ButtonIndex(basis, p.Button), snap.Changes, snap.Read, snap.Statics,
             p.Menu != null || p.Kind == DialogClickKinds.Toolbar ? (basis != null && basis.Tabs.Count > 0 ? basis.Showing : "") : dbl ? p.Tab : basis?.TabOf(p.Button) ?? "", p.Kind, p.TreeKey, p.Path, p.TreeLabel, onDown && !dbl, p.Menu,
-            e.Hwnd, p.Menu != null || dbl || !WantRects ? null : p.Kind == DialogClickKinds.Toolbar ? (ToolbarControl.ItemScreenRectInStrip(p.Button, (int)p.Item) is { } tb ? new ScreenRect(tb.L, tb.T, tb.R, tb.B) : null) : ClickRects.Window(p.Button));
+            e.Hwnd, p.Menu != null || dbl || !WantRects ? null : p.Kind == DialogClickKinds.Toolbar ? (ToolbarControl.ItemScreenRectInStrip(p.Button, (int)p.Item) is { } tb ? new ScreenRect(tb.L, tb.T, tb.R, tb.B) : null) : ClickRects.Window(p.Button), snap.State);
         // a diagnostic for a custom control Retrace does not know: a button click that changed no field logs what the window holds, once
         if (snap.Changes.Count == 0 && !e.ClassesLogged && p.Menu == null && !dbl && Native.Exists(e.Hwnd))
         {
@@ -587,7 +587,8 @@ sealed partial class DialogWatch
         if (!Native.Exists(e.Hwnd)) return null;
         var scan = DialogReader.Scan(e.Hwnd, ticks: e.Ticks);
         var statics = DialogReader.ReadStatics(e.Hwnd);
-        return new Snap(scan, statics.Count > 0 ? statics : e.Statics, e.Tracker.ChangesWith(scan.Fields), e.Tracker.ReadCount);
+        var changes = e.Tracker.ChangesWith(scan.Fields);
+        return new Snap(scan, statics.Count > 0 ? statics : e.Statics, changes, e.Tracker.ReadCount, e.Tracker.StateWith(scan.Fields, changes));
     }
 
     /// <summary>Does a field of the dialog (an edit, a combo box) have the focus, and is it not <paramref name="button"/>?</summary>
@@ -625,7 +626,8 @@ sealed partial class DialogWatch
             statics = DialogReader.ReadStatics(e.Hwnd);
             if (statics.Count > 0) e.Statics = statics;
         }
-        return new Snap(scan ?? e.LastScan, statics, e.Tracker.Changes(), e.Tracker.ReadCount);
+        var changes = e.Tracker.Changes();
+        return new Snap(scan ?? e.LastScan, statics, changes, e.Tracker.ReadCount, e.Tracker.State(changes));
     }
 
     /// <summary>The mouse went down on a button of a toolbar (an MFC CToolBar): a pending press named by the button's text or tooltip, whose id is the command id. It is a click when the mouse comes up on the same button
@@ -760,7 +762,8 @@ sealed partial class DialogWatch
         e.Ticks.ForceFresh = true;   // the last read of the dialog: the tick states are not the cached ones
         Read(e, nowMs, statics: true);
         var (closedWith, by) = e.Trail.Final(e.ClosedWith, nowMs);
-        return new Result(e.ForN, e.Title, e.Source, e.Tracker.Changes(), e.Tracker.ReadCount, closedWith, e.Parent?.ForN, e.Statics, by, e.Showing.Length > 0 ? e.Showing : null,
-            e.Truncated.Count > 0 ? e.Truncated.ToList() : null, e.WpfParts.Count > 0 ? e.WpfParts.Values.ToList() : null);
+        var closeChanges = e.Tracker.Changes();
+        return new Result(e.ForN, e.Title, e.Source, closeChanges, e.Tracker.ReadCount, closedWith, e.Parent?.ForN, e.Statics, by, e.Showing.Length > 0 ? e.Showing : null,
+            e.Truncated.Count > 0 ? e.Truncated.ToList() : null, e.WpfParts.Count > 0 ? e.WpfParts.Values.ToList() : null, e.Tracker.State(closeChanges));
     }
 }

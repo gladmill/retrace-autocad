@@ -25,18 +25,28 @@ public sealed partial class Commands
         public DateTime Created = DateTime.UtcNow;
         public bool Single;            // the document mode this test was started in (read once)
         public string? TemplateNote;   // where the test drawing's template came from; printed when the test starts
+        public List<SdiDocs.DiscardRecord> Discards = new();   // setting sdiDiscardChanges: the drawings whose unsaved changes were discarded for this test (their notes go into the result; put back when the test does not start)
         public string? ExpectedPath;  // SDI: the copy RETRACERUN opened (null: the drawing was added, SDI is off)
+        public DateTime? QuietSince;  // since when the new drawing has been the active one with nothing running (null: it is not quiet now)
+        public readonly List<string> StartupUnknown = new();   // SDI: commands AutoCAD reported as unknown while the drawing started up (before the replay began)
+        public DateTime LastActivity;  // SDI: when a command or LISP last started or ended in the drawing (recorded by handlers; the quiet time counts from here)
+        public bool DialogSeen;       // SDI: a dialog was open at some point while the test waited to begin
+        public Action? Unwatch;       // takes the handler that fills StartupUnknown off the drawing again
         public TdocCapture? Tdoc;   // set by a Tdoc run (RETRACETDOC) for the test it sent here
         public SuiteHook? Suite;    // set by a suite run (RETRACESUITE) for the test it sent here
         public EvidenceCapture? Evidence;   // set when the test was started for evidence (RETRACEEVIDENCE: Run with evidence, -RETRACEEVIDENCE)
     }
 
     PendingTest? _pending;
+    /// <summary>A test's drawing is open and the test waits to begin (under SDI at least <see cref="SdiGuard.StartSettle"/>): no other test, suite or training run starts meanwhile.</summary>
+    internal static bool TestPending => Instance._pending != null;
+    internal const string TestPendingText = "A test is about to start: wait until it runs.";
     bool _testIdleHooked;
 
     void ShutdownCommands()
     {
         if (_testIdleHooked) { AcApp.Idle -= OnTestIdle; _testIdleHooked = false; }
+        _pending?.Unwatch?.Invoke();
         _pending = null;
         TdocRun.Abort();
         SuiteRun.Abort();
@@ -77,6 +87,7 @@ public sealed partial class Commands
     {
         var ed = Ed; if (ed == null) return;
         var evidenceFor = TakeEvidenceWanted();   // taken and cleared first: every way out of this method leaves no evidence request behind
+        var restartMark = _restart; _restart = null;   // the same for the mark of a restart (StartAfterComCall): it never outlives one RETRACERUN
         try
         {
             // a suite or Tdoc run owns RETRACERUN while it runs: only the run's own typed RETRACERUN (it expects one) may start a test
@@ -84,10 +95,22 @@ public sealed partial class Commands
             // a Tdoc run that sent this RETRACERUN skips its test at once instead of waiting out its 90 s watchdog
             if (Replayer.Current != null) { ed.WriteMessage("\nA replay is already running.\n"); TestQueue.StartFailed("a replay was already running"); return; }
             if (Recorder.Instance.IsRecording) { ed.WriteMessage("\nStop the recording first (RETRACESTOP): a test opens a new drawing and replays into it.\n"); TestQueue.StartFailed("a recording was running"); return; }
+            // a test whose drawing is open and that waits to begin (under SDI at least SdiGuard.StartSettle): a second one would replace its drawing and it would never run, with nothing said
+            if (_pending != null) { ed.WriteMessage("\nA test is about to start: RETRACERUN is refused until it runs.\n"); TestQueue.StartFailed("a test was about to start"); return; }
             var expected = TestQueue.TakeExpected();
             var queued = expected == null ? TakeQueuedTest() : null;
             var path = expected ?? queued ?? PickSession(ed);   // a Tdoc run names its test; the "Open test" window queues its recording; else ask
             if (path == null || !File.Exists(path)) { ed.WriteMessage("\nNo recording chosen; test cancelled.\n"); TestQueue.StartFailed("the recording was not found"); return; }
+            // SDI, and this command runs inside another program's COM call (an Automation client's SendCommand) that has not returned: see StartAfterComCall.
+            // Also a test the Retrace window or -RETRACEEVIDENCE queued, when that was itself asked for inside such a call. Not the restart StartAfterComCall made,
+            // unless another call is being answered just now and the restart is still young (then once more).
+            var restart = RestartFor(restartMark, queued);
+            if (SdiGuard.StartsAfterComCall(SdiDocs.IsSingleNow(), Native.InIncomingComCall(), namedByRun: expected != null, restartAge: restart == null ? null : DateTime.UtcNow - restart.Since))
+            {
+                StartAfterComCall(path, evidence: evidenceFor != null || restart?.Evidence == true, since: restart?.Since ?? DateTime.UtcNow);
+                ed.WriteMessage("\nRETRACERUN: started through another program's COM call; the test starts when that call has returned.\n");
+                return;
+            }
             var events = Plan.ReadEvents(path);
             var steps = Plan.Build(events).Where(s => s.Kind != "tab").ToList();
             var initial = Plan.InitialState(events);
@@ -97,13 +120,16 @@ public sealed partial class Commands
             // the document mode, read once for this run (a suite or Tdoc run that started this test reads it once for all of them)
             var single = SuiteRun.Current?.Single ?? TdocRun.Current?.Single ?? SdiDocs.IsSingleNow();
             var recordedTemplate = TemplateChoice.FromHeader(events);
-            var (doc, copyPath, templateNote) = NewTestDocument(ed, single, recordedTemplate, initial);
+            var discards = new List<SdiDocs.DiscardRecord>();
+            var (doc, copyPath, templateNote) = NewTestDocument(ed, single, recordedTemplate, initial, discards);
             if (doc == null) return;
             dm.MdiActiveDocument = doc;
-            _pending = new PendingTest { TemplateNote = templateNote, Doc = doc, Steps = steps, Path = path, Initial = initial, Events = events, Tdoc = TdocRun.CaptureFor(path, steps), Suite = SuiteRun.HookFor(path), Evidence = MakeEvidence(evidenceFor, queued, path, steps), ExpectedPath = copyPath, Single = single };
+            _pending = new PendingTest { TemplateNote = templateNote, Doc = doc, Steps = steps, Path = path, Initial = initial, Events = events, Tdoc = TdocRun.CaptureFor(path, steps), Suite = SuiteRun.HookFor(path), Evidence = MakeEvidence(evidenceFor, queued, path, steps), ExpectedPath = copyPath, Single = single, Discards = discards };
             if (!_testIdleHooked) { AcApp.Idle += OnTestIdle; _testIdleHooked = true; }
+            // From here on the test is pending and OnTestIdle owns it: nothing below may throw into the catch (it would report a failed start while the test still starts).
+            if (single) { try { KeepIdleComing(_pending); } catch (Exception ex) { Log.Error("RETRACERUN: keep-alive timer", ex); } WatchStartup(_pending); }
             // the new drawing is active now: the old one's editor rejects messages (eNotApplicable)
-            doc.Editor.WriteMessage($"\nRETRACERUN: new drawing opened; the test starts when it is ready ({steps.Count} steps, Auto).\n");
+            try { doc.Editor.WriteMessage($"\nRETRACERUN: new drawing opened; the test starts when it is ready ({steps.Count} steps, Auto).\n"); } catch (Exception) { }
         }
         catch (Exception ex)
         {
@@ -113,19 +139,69 @@ public sealed partial class Commands
         }
     }
 
+    /// <summary>The test <see cref="StartAfterComCall"/> is starting again: its recording, whether it is an evidence run, and when it was first asked for.</summary>
+    sealed class Restart { public required string Path; public bool Evidence; public DateTime Since; }
+    static Restart? _restart;
+
+    /// <summary>For <see cref="Test"/>: the restart mark it took at its top, if the test that was queued is the one the mark was made for.</summary>
+    static Restart? RestartFor(Restart? mark, string? queued)
+        => mark != null && queued != null && string.Equals(mark.Path, queued, StringComparison.OrdinalIgnoreCase) ? mark : null;
+
+    /// <summary>Under SDI, a test that another program started with a COM call (<c>SendCommand("RETRACERUN ...")</c>) is not begun inside that call. The drawing the test opens
+    /// replaces the open one; while the caller's call has not returned, AutoCAD puts off that drawing's own start-up (menu LISP, <c>S::STARTUP</c>), so the replay began first and
+    /// the start-up then ran in the middle of it with its first command word lost (seen with 0.6.22: a start-up routine's command ended as "unknown command" at step 0, with no
+    /// step run; started from the Retrace window or by keys the same test passed). So the recording that was chosen is kept, the command ends, and once the call has returned the
+    /// test is started the way the Retrace window starts it (<see cref="RunRecording"/>: the recording is queued and RETRACERUN is typed), which opens the drawing outside any
+    /// caller's call. The restart is marked (<see cref="_restart"/>) so that only it, and not every queued test, is let through. With SDI = 0, and for every start that is not
+    /// inside such a call, nothing changes.</summary>
+    void StartAfterComCall(string recording, bool evidence, DateTime since)
+    {
+        Log.Info("RETRACERUN: SDI is on and the command was started through a COM call of another program: the test starts when that call has returned");
+        var timer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(100) };
+        timer.Tick += (_, _) => Log.Safe("RETRACERUN after the COM call", () =>
+        {
+            if (ViewRestorer.IsShutdown) { timer.Stop(); return; }
+            // Not while the call is still being answered, and not while something runs in the active drawing or a dialog is open: typed then, the restart's RETRACERUN
+            // would be taken as the answer to that prompt and the test would never start, with nothing said (seen in AutoCAD 2026: a command typed right after the call
+            // returned sat at its prompt when the restart came).
+            var inCall = Native.InIncomingComCall();
+            var active = AcApp.DocumentManager.MdiActiveDocument;
+            if (inCall || active == null || !SdiDocs.IsIdle(active))
+            {
+                if (DateTime.UtcNow - since < SdiGuard.ComCallWait) return;
+                timer.Stop();
+                var secs = (int)SdiGuard.ComCallWait.TotalSeconds;
+                var late = inCall
+                    ? $"RETRACERUN: {secs} s after the test was asked for through a COM call, a COM call of another program was still being answered; test not started."
+                    : $"RETRACERUN: {secs} s after the test was asked for through a COM call, AutoCAD was still not idle (a command at its prompt, a dialog, or no drawing); test not started.";
+                Log.Info(late); Print(late);
+                return;
+            }
+            timer.Stop();
+            Log.Info("RETRACERUN: the COM call has returned; starting the test the way the Retrace window does");
+            var mark = new Restart { Path = recording, Evidence = evidence, Since = since };
+            _restart = mark;
+            // refused, or the typed RETRACERUN never ran (RunRecording's send failed): the mark goes with it
+            if (!RunRecording(recording, why => { if (ReferenceEquals(_restart, mark)) _restart = null; Log.Info("RETRACERUN: " + why); Print("RETRACERUN: " + why); }, evidence, byUser: false) && ReferenceEquals(_restart, mark)) _restart = null;
+        });
+        timer.Start();
+    }
+
     /// <summary>The drawing a test replays into. Normally a new drawing beside the others (<c>DocumentCollection.Add</c>). With the single document interface
     /// (SDI = 1) <c>Add</c> is not available ("Method not available in SDI mode") and opening a drawing replaces the one that is open: then a copy of the
     /// template is opened instead, after checking that nothing with unsaved changes would be replaced (<see cref="SdiGuard"/>). Null when the test must not
     /// start; the reason is printed and given to a waiting suite or Tdoc run.</summary>
-    internal static (Document? Doc, string? CopyPath, string? TemplateNote) NewTestDocument(Editor ed, bool single, string? recordedTemplate, DrawingDigest? initial)
+    internal static (Document? Doc, string? CopyPath, string? TemplateNote) NewTestDocument(Editor ed, bool single, string? recordedTemplate, DrawingDigest? initial, List<SdiDocs.DiscardRecord>? discards = null)
     {
         var dm = AcApp.DocumentManager;
-        if (single && SdiDocs.PrepareForOpen(true) is { } refusal)
+        if (single && SdiDocs.PrepareForOpen(true, allowDiscard: true, discards: discards) is { } refusal)
         {
             ed.WriteMessage("\n" + refusal + "\n");
             TestQueue.StartFailed(refusal);
             return (null, null, null);
         }
+        try
+        {
         var chosen = ChooseTemplate(recordedTemplate, initial, out var acadDwt);   // FindTemplate once per test
         // acad.dwt chosen = the old lookup exactly (under SDI 0 it may be "": Add("") then makes the drawing from AutoCAD's own default, which differs from the acad.dwt file in the profile, e.g. its text style fonts)
         var template = chosen is { Template.Source: TemplateChoice.Default } || chosen == null ? acadDwt : chosen.Template.Path;
@@ -134,6 +210,12 @@ public sealed partial class Commands
         var copy = SdiDocs.NewTemplateCopy(template);   // a template is a drawing file: its copy opens as a plain drawing
         Log.Info($"RETRACERUN: SDI is on: opening a copy of the template ({copy}) instead of adding a drawing");
         return (SdiDocs.Open(copy, true), copy, note);
+        }
+        catch (Exception)
+        {
+            SdiDocs.RestoreDiscards(discards);   // setting sdiDiscardChanges: the test does not start, so the changes that were set aside are the drawing's again (only while it is still the same database)
+            throw;
+        }
     }
 
     /// <summary>The system variable SDI (0 = several drawings, 1 = one, 2 = one because an application needs it); 0 when it cannot be read.</summary>
@@ -203,6 +285,48 @@ public sealed partial class Commands
         return "";
     }
 
+    /// <summary>Under SDI, from the moment the test's drawing is open until the replay begins, the drawing runs its own start-up (menu LISP, <c>S::STARTUP</c>). When another
+    /// program calls AutoCAD at that moment, AutoCAD can lose the first word of a command that start-up runs and report the rest as an unknown command (seen in AutoCAD 2026,
+    /// also with no test running). Retrace cannot prevent that; the names are kept (the handler only records them) and the test's result says so (<see cref="SdiGuard.StartupNote"/>).</summary>
+    static void WatchStartup(PendingTest p)
+    {
+        try
+        {
+            var doc = p.Doc;
+            UnknownCommandEventHandler h = (_, e) => { try { p.LastActivity = DateTime.UtcNow; if (p.StartupUnknown.Count < 5) p.StartupUnknown.Add(e.GlobalCommandName ?? ""); } catch (Exception) { } };
+            // a command or LISP of the start-up that begins and ends between two Idle callbacks is never seen running there: these record that it happened, and when
+            CommandEventHandler c = (_, _) => p.LastActivity = DateTime.UtcNow;
+            LispWillStartEventHandler ls = (_, _) => p.LastActivity = DateTime.UtcNow;
+            EventHandler le = (_, _) => p.LastActivity = DateTime.UtcNow;
+            doc.UnknownCommand += h;
+            doc.CommandWillStart += c; doc.CommandEnded += c; doc.CommandCancelled += c; doc.CommandFailed += c;
+            doc.LispWillStart += ls; doc.LispEnded += le; doc.LispCancelled += le;
+            p.Unwatch = () =>
+            {
+                try
+                {
+                    doc.UnknownCommand -= h;
+                    doc.CommandWillStart -= c; doc.CommandEnded -= c; doc.CommandCancelled -= c; doc.CommandFailed -= c;
+                    doc.LispWillStart -= ls; doc.LispEnded -= le; doc.LispCancelled -= le;
+                }
+                catch (Exception) { }
+                p.Unwatch = null;
+            };
+        }
+        catch (Exception ex) { Log.Error("RETRACERUN: watching the drawing's start-up", ex); }
+    }
+
+    /// <summary>AutoCAD raises <c>Idle</c> only after it has handled a message; while a pending test waits out <see cref="SdiGuard.StartSettle"/> with nobody touching the
+    /// mouse, nothing would raise it again. A timer that does nothing but tick brings it back. It ticks rarely on purpose (a little over the settle time): AutoCAD runs a
+    /// drawing's start-up as idle-time work, and a tick every 200 ms kept it from ever getting there (seen in AutoCAD 2026: the start-up then ran only after the replay had
+    /// begun and the timer had stopped).</summary>
+    void KeepIdleComing(PendingTest p)
+    {
+        var timer = new DispatcherTimer(DispatcherPriority.Background) { Interval = SdiGuard.StartSettle + TimeSpan.FromMilliseconds(100) };
+        timer.Tick += (_, _) => { if (!ReferenceEquals(_pending, p) || ViewRestorer.IsShutdown) timer.Stop(); };   // its own test only: two of these ticking out of phase would be the fast tick again
+        timer.Start();
+    }
+
     /// <summary>Starts the replay once the new document is the active one and AutoCAD is quiet (idle callback: reading the drawing is allowed here).</summary>
     void OnTestIdle(object? s, EventArgs e)
     {
@@ -212,31 +336,46 @@ public sealed partial class Commands
             if (p == null) { AcApp.Idle -= OnTestIdle; _testIdleHooked = false; return; }
             if (DateTime.UtcNow - p.Created > TimeSpan.FromSeconds(60))
             {
-                AcApp.Idle -= OnTestIdle; _testIdleHooked = false; _pending = null;
+                AcApp.Idle -= OnTestIdle; _testIdleHooked = false; _pending = null; p?.Unwatch?.Invoke();
+                SdiDocs.RestoreDiscards(p.Discards);
                 SdiDocs.AbandonCopy(p.ExpectedPath, p.Tdoc != null || p.Suite != null);
-                Print("RETRACERUN: the new drawing did not become active within 60 s; test not started.");
-                if (p.Tdoc != null || p.Suite != null) TestQueue.StartFailed("the new drawing did not become active within 60 s");
+                var why = p.DialogSeen ? "a dialog was open and the new drawing did not become quiet within 60 s" : "the new drawing did not become active within 60 s";
+                Print($"RETRACERUN: {why}; test not started.");
+                if (p.Tdoc != null || p.Suite != null) TestQueue.StartFailed(why);
                 return;
             }
             var doc = AcApp.DocumentManager.MdiActiveDocument;
-            if (doc == null || !ReferenceEquals(doc, p.Doc) || !string.IsNullOrEmpty(doc.CommandInProgress) || !doc.Editor.IsQuiescent) return;
+            if (doc == null || !ReferenceEquals(doc, p.Doc) || !string.IsNullOrEmpty(doc.CommandInProgress) || !doc.Editor.IsQuiescent) { p.QuietSince = null; return; }
+            // SDI: the drawing that was just opened runs its own start-up (menu LISP, S::STARTUP) a moment after it looks quiet for the first time (seen in AutoCAD 2026: the
+            // replay had begun, then the start-up ran). The test begins once the drawing has stayed quiet for SdiGuard.StartSettle; a start-up that runs commands breaks the quiet.
+            // Time with a dialog open does not count: AutoCAD does no idle-time work behind it, so the start-up would still be ahead when it closes.
+            if (p.Single && SdiDocs.IsModalOpen()) { p.QuietSince = null; p.DialogSeen = true; return; }
+            p.QuietSince ??= DateTime.UtcNow;
+            // quiet since this callback first saw it so, or since the last command or LISP the handlers recorded (WatchStartup), whichever is later
+            var quietSince = p.LastActivity > p.QuietSince.Value ? p.LastActivity : p.QuietSince.Value;
+            if (!SdiGuard.Settled(p.Single, DateTime.UtcNow - quietSince)) return;
             if (p.ExpectedPath != null && !SdiGuard.Own.SamePath(doc.Name, p.ExpectedPath))
             {
                 // the drawing that is open is not the copy that was opened: the test must not run in it
-                AcApp.Idle -= OnTestIdle; _testIdleHooked = false; _pending = null;
+                AcApp.Idle -= OnTestIdle; _testIdleHooked = false; _pending = null; p?.Unwatch?.Invoke();
+                SdiDocs.RestoreDiscards(p.Discards);
                 SdiDocs.AbandonCopy(p.ExpectedPath, p.Tdoc != null || p.Suite != null);
                 var wrong = $"ERROR: the test drawing is not the one open: expected {Path.GetFileName(p.ExpectedPath)}, {Path.GetFileName(doc.Name)} is open.";
                 Print("RETRACERUN: " + wrong);
                 if (p.Tdoc != null || p.Suite != null) TestQueue.StartFailed(wrong);
                 return;
             }
-            AcApp.Idle -= OnTestIdle; _testIdleHooked = false; _pending = null;
+            AcApp.Idle -= OnTestIdle; _testIdleHooked = false; _pending = null; p?.Unwatch?.Invoke();
             // a Tdoc run shows no verdict box between its tests and hears when the test is over
             var tdoc = p.Tdoc; var suite = p.Suite;
             var evidence = p.Evidence;
+            var startNotes = new List<string>();
+            startNotes.AddRange(p.Discards.Select(d => d.Note));   // setting sdiDiscardChanges: said on the command line when it happened; kept in the result's message, the verdict is unchanged
+            if (SdiGuard.StartupNote(p.StartupUnknown) is { } lost) { startNotes.Add(lost); Log.Info("RETRACERUN: " + lost); Print("RETRACERUN: " + lost); }
             Action<ReplayResult>? finished = evidence != null ? r => EvidenceCapture.Finished(evidence, r) : tdoc != null ? r => TdocRun.Finished(tdoc, r) : suite != null ? r => SuiteRun.Finished(suite, p.Path, r) : null;
-            if (!Replayer.Start(p.Steps, ReplayMode.Auto, p.Path, p.Initial, out var msg, alert: tdoc == null && suite == null && evidence == null, interactive: true, tdoc: tdoc, finished: finished, suite: suite, single: p.Single, ownStart: true, events: p.Events, evidence: evidence))
+            if (!Replayer.Start(p.Steps, ReplayMode.Auto, p.Path, p.Initial, out var msg, alert: tdoc == null && suite == null && evidence == null, interactive: true, tdoc: tdoc, finished: finished, suite: suite, single: p.Single, ownStart: true, events: p.Events, evidence: evidence, startNotes: startNotes))
             {
+                SdiDocs.RestoreDiscards(p.Discards);
                 SdiDocs.AbandonCopy(p.ExpectedPath, p.Tdoc != null || p.Suite != null);
                 Print("RETRACERUN: " + msg);
                 if (tdoc != null || suite != null) TestQueue.StartFailed(msg);
@@ -250,7 +389,8 @@ public sealed partial class Commands
         catch (Exception ex)
         {
             Log.Error("RETRACERUN idle", ex);
-            AcApp.Idle -= OnTestIdle; _testIdleHooked = false; _pending = null;
+            AcApp.Idle -= OnTestIdle; _testIdleHooked = false; _pending = null; p?.Unwatch?.Invoke();
+            SdiDocs.RestoreDiscards(p?.Discards);
             SdiDocs.AbandonCopy(p?.ExpectedPath, p?.Tdoc != null || p?.Suite != null);
             Print("RETRACERUN failed: " + ex.Message);
             if (p?.Tdoc != null || p?.Suite != null) TestQueue.StartFailed(ex.Message);
@@ -427,6 +567,9 @@ public sealed partial class Commands
                     if (!Retrace.Core.RecordStartTab.IsKnown(rst)) ed.WriteMessage($"\nRecord start tab not changed: \"{rst}\" is not home, last or stay.\n");
                     else n.RecordStartTab = rst;
                 }
+                var sd = Ask.Keywords(ed, new PromptKeywordOptions($"\nUnder SDI, throw away the unsaved changes of the open drawing when a test starts (sdiDiscardChanges; unsaved work is lost) [Yes/No] <{(s.SdiDiscardChanges ? "Yes" : "No")}>: ", "Yes No") { AllowNone = true });
+                if (sd.Status == PromptStatus.Cancel) return;
+                n.SdiDiscardChanges = sd.Status == PromptStatus.OK ? sd.StringResult == "Yes" : s.SdiDiscardChanges;
                 SaveAndReport(ed, n);
                 return;
             }
@@ -484,6 +627,7 @@ public sealed partial class Commands
                $"  Loaded CUIX      : {(s.LoadedCustomization ? "documented too (the main .cuix, partials, enterprise file AutoCAD has loaded)" : "not documented")}\n" +
                $"  Prompts          : {(s.UiPrompts ? "window (on top, Browse and recent places; scripts, LISP and FILEDIA 0 use the command line)" : "command line")}\n" +
                $"  Tdoc front       : {(s.TdocBringToFront ? "on" : "off")} (RETRACETDOC brings AutoCAD, the dialog or the palette to the front before each picture)\n" +
+               $"  SDI discard      : {(s.SdiDiscardChanges ? "on (a test started under SDI throws away the unsaved changes of the open drawing)" : "off (a test refuses to start over a drawing with unsaved changes)")}\n" +
                $"  Click arrows     : {(s.ShowClickArrows ? "on" : "off")} (a green arrow at each click of a replay, and in Tdoc pictures)\n" +
                $"  Test doc arrows  : {(s.TestDocArrows ? "on" : "off")} (a green rectangle and arrow at each click in the pictures of steps.md, made while recording)\n" +
                $"  Screenshot mode  : {s.ScreenshotMode} (smart, the default: zoom on what was clicked, 1:1 crops; classic: one picture of the whole AutoCAD window per step; in the test and training documents)\n" +

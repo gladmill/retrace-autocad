@@ -79,21 +79,86 @@ public static class SdiGuard
     /// temp folder. A folder name alone never qualifies.</summary>
     public static bool IsOwnTestDrawing(string? path) => Own.IsOwn(path);
 
+    /// <summary>The setting that lets a test discard the unsaved changes of the open drawing under SDI instead of refusing (JSON key in settings.json and in a recording's <c>settings</c> object).</summary>
+    public const string DiscardSetting = "sdiDiscardChanges";
+
+    /// <summary>The drawings that hold unsaved changes of a person: not the test's own (<see cref="SdiOwnFiles.UnsavedIsOurs"/>). Full names as given.</summary>
+    static List<string> PersonsUnsaved(IEnumerable<(string Name, bool Modified)> open) => open.Where(d => d.Modified && !Own.UnsavedIsOurs(d.Name)).Select(d => d.Name).ToList();
+
     /// <summary>Why a test must not open its own drawing now, or null when it may. With SDI 0 the new drawing opens beside the others, as always.
     /// With SDI on, the drawing that is open would be replaced: when it holds unsaved changes the test stops with this message instead.
     /// Unsaved changes in the drawing of the run that is going on, or of one that could not be saved when it ended (<see cref="SdiOwnFiles.UnsavedIsOurs"/>), are the
-    /// test's own and do not count; changes a person made in a test drawing after its run ended do.</summary>
+    /// test's own and do not count; changes a person made in a test drawing after its run ended do. The message does not mention the setting <see cref="DiscardSetting"/>
+    /// (a caller of this method is one where the setting does nothing: see <see cref="Decide"/>).</summary>
     /// <param name="open">the drawings that are open: full name (or just the file name), and whether each has unsaved changes</param>
-    public static string? Refusal(bool single, IEnumerable<(string Name, bool Modified)> open)
+    public static string? Refusal(bool single, IEnumerable<(string Name, bool Modified)> open) => Decide(single, false, false, open).Refusal;
+
+    /// <summary>What a test does before it opens its own drawing: <see cref="SdiDecision.Refusal"/> (it must not start) or <see cref="SdiDecision.Discard"/> (the one drawing whose
+    /// unsaved changes are thrown away first, because the setting <see cref="DiscardSetting"/> is on; the caller clears it and reads the state back, and on a failure uses
+    /// <see cref="DiscardFailed"/>). Nothing at all with SDI 0, and never for a drawing that is the test's own (those are saved, <see cref="SaveOwnBeforeOpen"/>).
+    /// A discard needs <paramref name="allowDiscard"/> (only the start of a test: RETRACERUN, a suite's or a training run's test; never a replay's "open" step or a suite's restore at
+    /// its end), the setting on, and exactly one drawing open, and that one modified: with several open drawings none is replaced and none is thrown away, the test refuses.
+    /// The refusal names the setting as a way out only where turning it on would help (<paramref name="allowDiscard"/>, setting off).</summary>
+    public static SdiDecision Decide(bool single, bool discardSetting, bool allowDiscard, IEnumerable<(string Name, bool Modified)> open)
     {
-        if (!single) return null;
-        var modified = open.Where(d => d.Modified && !Own.UnsavedIsOurs(d.Name)).Select(d => Path.GetFileName(d.Name)).ToList();
-        if (modified.Count == 0) return null;
-        return $"SDI is on (single document interface) and {string.Join(", ", modified)} has unsaved changes: the test opens its own drawing, which would replace it. "
-             + "Save it, or reopen its file to discard the changes, or set SDI to 0, then run the test again.";
+        if (!single) return SdiDecision.Nothing;
+        var all = open.ToList();
+        var modified = PersonsUnsaved(all);
+        if (modified.Count == 0) return SdiDecision.Nothing;
+        if (allowDiscard && discardSetting && all.Count == 1 && modified.Count == 1) return new SdiDecision(null, modified);
+        var way = allowDiscard && !discardSetting ? $"Save it, reopen its file to discard the changes, set SDI to 0, or turn on the setting \"{DiscardSetting}\" in the Retrace settings, then run the test again."
+                                                  : "Save it, or reopen its file to discard the changes, or set SDI to 0, then run the test again.";
+        return new SdiDecision(
+            $"SDI is on (single document interface) and {string.Join(", ", modified.Select(Path.GetFileName))} has unsaved changes: the test opens its own drawing, which would replace it. " + way, Array.Empty<string>());
+    }
+
+    /// <summary>The refusal when discarding failed (the call threw, the entry point is missing, or the drawing still counts as modified afterwards): the test does not start.</summary>
+    public static string DiscardFailed(IEnumerable<string> names, string reason) =>
+        $"SDI is on (single document interface) and {string.Join(", ", names.Select(Path.GetFileName))} has unsaved changes: the setting \"{DiscardSetting}\" is on, but they could not be discarded ({reason}), "
+      + "and the test opens its own drawing, which would replace it. Save it, reopen its file to discard the changes, or set SDI to 0, then run the test again.";
+
+    /// <summary>The line said (command line and log) and kept as a note in the result when the unsaved changes of a drawing were discarded for a test.</summary>
+    public static string DiscardNote(string name) => $"SDI: the unsaved changes in {Path.GetFileName(name)} were discarded (setting \"{DiscardSetting}\" is on)";
+
+    /// <summary>How long a test that was asked for inside another program's COM call waits for that call to return, and how old its restart may be to be put off once more.</summary>
+    public static readonly TimeSpan ComCallWait = TimeSpan.FromSeconds(120);
+
+    /// <summary>A test that is asked for inside another program's COM call (an Automation client's <c>SendCommand</c>) under SDI is started after that call has returned, not
+    /// inside it (the drawing it opens would run its start-up late, in the middle of the replay). That holds for a test a person or script asked for and for one the Retrace
+    /// window or an evidence run queued. A test a suite or training run named (<paramref name="namedByRun"/>) starts at once, as before. The restart itself
+    /// (<paramref name="restartAge"/>: how long ago the test was first asked for; null when this is not the restart) starts at once too, unless another call is being answered
+    /// just now and the restart is younger than <see cref="ComCallWait"/>: then it is put off once more, and never for longer than that. Never with SDI = 0.</summary>
+    public static bool StartsAfterComCall(bool single, bool inIncomingComCall, bool namedByRun, TimeSpan? restartAge)
+        => single && inIncomingComCall && !namedByRun && (restartAge == null || restartAge.Value < ComCallWait);
+
+    /// <summary>How long the drawing a test opened under SDI must have stayed quiet (active, no command, nothing running) before the replay begins.</summary>
+    public static readonly TimeSpan StartSettle = TimeSpan.FromMilliseconds(1000);
+
+    /// <summary>The test's drawing has been quiet for <paramref name="quietFor"/>: may the replay begin? With SDI = 0 at once, as before (the new drawing is added beside the
+    /// others and has run its start-up by then). Under SDI only after <see cref="StartSettle"/>: the drawing replaces the open one and runs its start-up (menu LISP,
+    /// <c>S::STARTUP</c>) a moment after it first looks quiet.</summary>
+    public static bool Settled(bool single, TimeSpan quietFor) => !single || quietFor >= StartSettle;
+
+    /// <summary>The note for a test's result when AutoCAD reported unknown commands between the opening of the test's drawing under SDI and the start of the replay (null
+    /// when there were none). The replay had sent nothing yet. The likely source is the drawing's own start-up (menu LISP, <c>S::STARTUP</c>): in AutoCAD 2026 the first word of
+    /// a start-up command was seen dropped when another program called AutoCAD at that moment, the rest then ran as a command of its own. A person typing, or a script's next
+    /// command, in that time would look the same, so the note says "most likely".</summary>
+    public static string? StartupNote(IReadOnlyCollection<string> unknown)
+    {
+        if (unknown.Count == 0) return null;
+        var names = unknown.Where(n => !string.IsNullOrWhiteSpace(n)).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        var what = names.Count == 0 ? "an unknown command" : (names.Count == 1 ? "the unknown command " : "the unknown commands ") + string.Join(", ", names.Select(n => "\"" + n + "\""));
+        return $"SDI: after the test's drawing opened and before the replay began, AutoCAD reported {what}. The replay had sent nothing yet; most likely it came from the drawing's "
+             + "own start-up (menu LISP, S::STARTUP): under SDI AutoCAD can drop the first word of a start-up command when another program calls it at that moment. The drawing may not be in its usual start state";
     }
 
     /// <summary>What to do with the drawing that is open before a test opens another one under SDI: <c>Save</c> a test's own drawing (it would otherwise ask
     /// to save), <c>Keep</c> any other (it is replaced as it is: it holds no unsaved changes, <see cref="Refusal"/> has checked).</summary>
     public static bool SaveOwnBeforeOpen(bool single, string? openName) => single && IsOwnTestDrawing(openName);
+}
+
+/// <summary>The outcome of <see cref="SdiGuard.Decide"/>: a refusal text (the test must not start), else the drawings whose unsaved changes are discarded first (may be empty).</summary>
+public sealed record SdiDecision(string? Refusal, IReadOnlyList<string> Discard)
+{
+    public static readonly SdiDecision Nothing = new(null, Array.Empty<string>());
 }

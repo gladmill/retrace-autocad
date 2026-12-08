@@ -81,6 +81,7 @@ sealed class SuiteRun : ITestQueueOwner
         if (Current != null) { message = "A suite is already running."; return false; }
         if (TestQueue.Active != null) { message = "A Tdoc run is active."; return false; }
         if (Replayer.Current != null) { message = "A replay is already running."; return false; }
+        if (Commands.TestPending) { message = Commands.TestPendingText; return false; }   // its RETRACERUN would be refused, and the suite would skip test after test while that one waits
         if (Recorder.Instance.IsRecording) { message = "Stop the recording first (-RETRACESTOP): a test opens a new drawing and replays into it."; return false; }
         if (recordings.Count == 0) { message = "No tests chosen."; return false; }
         if (AcApp.DocumentManager.MdiActiveDocument == null) { message = "Open a drawing first: the first test is started from it."; return false; }
@@ -380,7 +381,7 @@ sealed class SuiteRun : ITestQueueOwner
             try
             {
                 if (doc != null && IsSdiOriginal(doc)) restored = true;   // the person's drawing is open again already
-                else if (SdiDocs.PrepareForOpen(true) is { } refusal) { Log.Info("suite: SDI: the last drawing is left open: " + refusal); Say("left open: " + refusal); }
+                else if (SdiDocs.PrepareForOpen(true, allowDiscard: false) is { } refusal) { Log.Info("suite: SDI: the last drawing is left open: " + refusal); Say("left open: " + refusal); }
                 else
                 {
                     if (_sdiOriginal != null) SdiDocs.Open(_sdiOriginal, true);

@@ -791,6 +791,7 @@ public class DocNameTests : IDisposable
         ("Engine/Recordings/TestFolders.cs", "There is no recorded test yet", "the prompt window's tooltip"),
         ("Engine/Recordings/TestFolders.cs", "Runs the test recorded most recently", "the prompt window's tooltip"),
         ("Core/ListSelection.cs", "public const string NotRecorded", "the marker stored in a recording as the value of a list whose selection could not be read; a document says \"yourself\" instead (see the guard recording)"),
+        ("Core/DialogState.cs", "the recorded selection", "the replay's line on the command line, in the log and in the result file (never a document)"),
         ("Ui/", "", "the product's own windows"),
     ];
 

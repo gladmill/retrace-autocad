@@ -103,6 +103,10 @@ public sealed class RetraceSettings
     [JsonPropertyName("recordStartTab")] public string RecordStartTab { get => _recordStartTab; set => _recordStartTab = Retrace.Core.RecordStartTab.Normalize(value); }
     string _recordStartTab = Retrace.Core.RecordStartTab.Home;
 
+    /// <summary>Under SDI = 1 a test replaces the open drawing: with this on, the unsaved changes of that drawing are discarded (its modified flag is cleared, nothing is saved) and the test starts; off (default): the test refuses
+    /// to start over a drawing with unsaved changes. See <see cref="SdiGuard.Decide"/>.</summary>
+    [JsonPropertyName("sdiDiscardChanges")] public bool SdiDiscardChanges { get; set; } = false;
+
     /// <summary>Keyboard shortcut that adds a checkpoint while recording, e.g. "Ctrl+Shift+K" or "F8". "" or "None" = off. An invalid value falls back to the default.</summary>
     [JsonPropertyName("checkpointKey")] public string CheckpointKey { get; set; } = KeyChord.Default;
 

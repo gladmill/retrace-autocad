@@ -1025,7 +1025,7 @@ public sealed class Recorder
     });
 
     void EmitDialogValues(DialogWatch.Result r) =>
-        Emit("dialog_values", CurDoc(), ("for", r.ForN), ("title", r.Title), ("source", r.Source), ("parent", r.ParentN), ("fields", FieldsJson(r.Changes)), ("read", r.Read),
+        Emit("dialog_values", CurDoc(), ("for", r.ForN), ("title", r.Title), ("source", r.Source), ("parent", r.ParentN), ("fields", FieldsJson(r.Changes)), ("state", StateJson(r.State)), ("read", r.Read),
             ("closedWith", r.ClosedWith), ("button", r.ClosedBy), ("closeTab", r.CloseTab), ("statics", DialogStatics.ToJson(r.Statics)), ("truncated", r.Truncated), ("unsupported", WpfPresses.PartsToJson(r.Parts)));
 
     /// <summary>A dialog a button of another dialog opened (AutoCAD raised no <c>EnterModal</c> for it): its <c>modal_enter</c>, with the title it has, and its picture.
@@ -1048,6 +1048,9 @@ public sealed class Recorder
             if (c.Items != null) d["items"] = ListSelection.ToJson(c.Items);
             return d;
         }).ToList();
+
+    /// <summary>The <c>state</c> of a dialog event: the fields that did not change, with their value (<see cref="DialogState"/>); none (the property is left out) when the dialog had no field read.</summary>
+    static List<Dictionary<string, object?>>? StateJson(IReadOnlyList<DialogField>? state) => state is { Count: > 0 } && DialogState.ToJson(state) is { Count: > 0 } json ? json : null;
 
     /// <summary>A push button (not OK / Cancel) pressed in a dialog: the fields changed so far, as they were just before its handler ran.</summary>
     void EmitDialogClick(DialogWatch.Click c)
@@ -1087,7 +1090,7 @@ public sealed class Recorder
     }
 
     int EmitDialogButtonEvent(DialogWatch.Click c) =>
-        Emit("dialog_click", CurDoc(), ("for", c.ForN), ("button", c.Button), ("id", c.Id), ("index", c.Index), ("fields", FieldsJson(c.Changes)), ("read", c.Read),
+        Emit("dialog_click", CurDoc(), ("for", c.ForN), ("button", c.Button), ("id", c.Id), ("index", c.Index), ("fields", FieldsJson(c.Changes)), ("state", StateJson(c.State)), ("read", c.Read),
             ("tab", c.Tab.Length > 0 ? c.Tab : null), ("statics", DialogStatics.ToJson(c.Statics)),
             ("kind", c.Kind != DialogClickKinds.Click ? c.Kind : null), ("onDown", c.OnDown ? true : null), ("tree", c.Tree.Length > 0 ? c.Tree : null), ("path", c.Path.Length > 0 ? c.Path : null),
             ("treeLabel", c.TreeLabel.Length > 0 ? c.TreeLabel : null));

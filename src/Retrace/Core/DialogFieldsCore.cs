@@ -225,14 +225,22 @@ public sealed class FieldTracker
     /// <summary>Number of fields seen so far.</summary>
     public int ReadCount { get { lock (_gate) return _order.Count; } }
 
+    /// <summary>The keys of the latest read that found fields: what was showing the last time the dialog was looked at (<see cref="State"/>).</summary>
+    List<string> _latest = new();
+
     public void Observe(IEnumerable<DialogField> fields)
     {
         lock (_gate)
+        {
+            var keys = new List<string>();
             foreach (var f in fields)
             {
                 if (!_first.ContainsKey(f.Key)) { _first[f.Key] = f; _order.Add(f.Key); }
                 _last[f.Key] = f;
+                keys.Add(f.Key);
             }
+            if (keys.Count > 0) _latest = keys;
+        }
     }
 
     public List<FieldChange> Changes()
@@ -250,6 +258,30 @@ public sealed class FieldTracker
             foreach (var f in latest) if (_first.ContainsKey(f.Key)) last[f.Key] = f;
             return DialogFieldsCore.Diff(_order.Select(k => _first[k]).ToList(), _order.Select(k => last[k]).ToList());
         }
+    }
+
+    /// <summary>The fields the latest read held that are not among <paramref name="changes"/>, with the value they have: the dialog as it was at that press, beside what changed (<c>state</c> of a click and of
+    /// the close). Only what was showing in that read: not a field of a tab page that was not showing, not a control the dialog has hidden or destroyed since an earlier read. Tree check boxes are never in it (they are
+    /// recorded only when they change).</summary>
+    public List<DialogField> State(IReadOnlyList<FieldChange> changes)
+    {
+        lock (_gate) return Unchanged(_latest.Select(k => _last[k]), changes);
+    }
+
+    /// <summary><see cref="State"/> as it would be if <paramref name="latest"/> had been observed now, without observing it (see <see cref="ChangesWith"/>): the fields of that read.</summary>
+    public List<DialogField> StateWith(IEnumerable<DialogField> latest, IReadOnlyList<FieldChange> changes)
+    {
+        lock (_gate)
+        {
+            var read = latest.ToList();
+            return Unchanged(read.Count > 0 ? read : _latest.Select(k => _last[k]).ToList(), changes);
+        }
+    }
+
+    static List<DialogField> Unchanged(IEnumerable<DialogField> fields, IReadOnlyList<FieldChange> changes)
+    {
+        var changed = changes.Select(c => c.Key).ToHashSet(StringComparer.Ordinal);
+        return fields.Where(f => f.Kind != TreeChecks.Kind && !changed.Contains(f.Key)).ToList();
     }
 
     /// <summary>Moves the baseline to the values seen last: <see cref="Changes"/> is empty until a value changes again. A dialog button that was

@@ -257,12 +257,19 @@ public static class StepWording
         foreach (var c in dlg.Clicks) ClickOne(sb, c, indent, ctx, null);
     }
 
+    /// <summary>"With `Parts › Bolts` selected in **Catalog**" (one sentence per tab the selections sit on): what was selected when the button was pressed (the `state` of its click); none for a recording without `state`,
+    /// a menu choice or a double-click.</summary>
+    static List<(string Tab, string Text)> Selected(RecordingDialogClick c) =>
+        c.Menu != null || c.Kind == Retrace.Core.DialogClickKinds.DoubleClick ? new List<(string Tab, string Text)>()
+        : Retrace.Core.DialogState.Selected(c.FieldState, null, Md.Code, f => Retrace.Core.ControlWords.Name(f.Label, f.Kind, l => $"**{Md.Cell(l)}**"));
+
     /// <summary>One click's sub-item(s), its picture(s) and the dialogs it opened. <paramref name="skip"/>: values left out (a picked item already wrote them).</summary>
     static void ClickOne(StringBuilder sb, RecordingDialogClick c, string indent, WordingContext ctx, Func<RecordingDialogValue, bool>? skip)
     {
         var items = new List<(string Tab, string Text)>();
         foreach (var v in c.Values)
             if ((skip == null || !skip(v)) && ChangeText(v, Md.Cell, Md.Code, bold: true, showWas: !ctx.Script) is { } t) items.Add((v.Tab, t));
+        items.AddRange(Selected(c));
         items.Add((c.Tab, c.Menu != null ? c.Menu.Wording(true, Md.Cell) : c.Kind == Retrace.Core.DialogClickKinds.DoubleClick
             ? Retrace.Core.DialogClickKinds.DoubleClickWords(c.Path, c.TreeLabel, Md.Code, t => $"**{Md.Cell(t)}**")
             : $"Click **{Md.Cell(c.Button)}**"));

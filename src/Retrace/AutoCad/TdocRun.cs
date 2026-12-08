@@ -43,6 +43,7 @@ sealed class TdocRun : ITestQueueOwner
         if (Current != null) { message = "A Tdoc run is already active."; return false; }
         if (SuiteRun.Current != null || TestQueue.Active != null) { message = "A test suite is running; start the training document when it is done."; return false; }
         if (Replayer.Current != null) { message = "A replay is already running."; return false; }
+        if (Commands.TestPending) { message = Commands.TestPendingText; return false; }   // as for a suite: its tests would be skipped one after another
         if (Recorder.Instance.IsRecording) { message = "Stop the recording first (RETRACESTOP): a test opens a new drawing and replays into it."; return false; }
         if (recordings.Count == 0) { message = "No tests chosen."; return false; }
         if (AcApp.DocumentManager.MdiActiveDocument == null) { message = "Open a drawing first: the first test is started from it."; return false; }

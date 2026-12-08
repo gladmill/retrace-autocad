@@ -178,7 +178,8 @@ sealed partial class DialogWatch
         e.Statics = parts.Statics;   // none: none for this click, not the last page's texts
         NotePartsOf(e, parts);
         SettleIfPending(e, null);
-        var click = new Click(e.ForN, text, 0, index, e.Tracker.Changes(), e.Tracker.ReadCount, e.Statics);
+        var changes = e.Tracker.Changes();
+        var click = new Click(e.ForN, text, 0, index, changes, e.Tracker.ReadCount, e.Statics, State: e.Tracker.State(changes));
         e.Tracker.Rebase();
         e.Settle.Clicked(now);
         e.Trail.Clicked(text, now);
