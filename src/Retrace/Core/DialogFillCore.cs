@@ -8,9 +8,9 @@ namespace Retrace.Core;
 // choosing the close button, deciding whether to auto-fill at all, and the message for a person when it cannot.
 
 /// <summary>A field of the live dialog as the reader sees it now (Key, Label, Kind, Tab as in <see cref="DialogField"/>).</summary>
-public sealed record LiveField(string Key, string Label, string Kind, string Tab = "")
+public sealed record LiveField(string Key, string Label, string Kind, string Tab = "", FieldPlace? Place = null)
 {
-    public static LiveField Of(DialogField f) => new(f.Key, f.Label, f.Kind, f.Tab);
+    public static LiveField Of(DialogField f) => new(f.Key, f.Label, f.Kind, f.Tab, f.Place);
 }
 
 /// <summary>What happened to one recorded value. Status: applied | notFound | failed. In a results file as `fields[]`.</summary>
@@ -21,6 +21,10 @@ public sealed class FieldFillResult
     [JsonPropertyName("label")] public string Label { get; set; } = "";
     [JsonPropertyName("status")] public string Status { get; set; } = NotFound;
     [JsonPropertyName("message")] [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? Message { get; set; }
+    /// <summary>What the box showed when its value did not hold ("0\""): the field of a value named by its place is told to a person with it. Only in a result for a field that has a place.</summary>
+    [JsonPropertyName("now")] [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? Now { get; set; }
+    /// <summary>A sentence for a person that explains why the box was not found when the dialog has another size than when the test was made (<see cref="FieldWords.OtherSize"/>); said once in the pause message.</summary>
+    [JsonPropertyName("hint")] [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? Hint { get; set; }
 
     public static FieldFillResult Ok(string label, string? message = null) => new() { Label = label, Status = Applied, Message = message };
     public static FieldFillResult Missing(string label, string? message = null) => new() { Label = label, Status = NotFound, Message = message ?? "no matching control in the dialog" };
@@ -89,8 +93,10 @@ public static class FillMatcher
     /// the live field with the same id. The kind must agree; a live field is used once. In a dialog with tabs the keys name the tab (`tab:Lines|id:1001`): a recorded field
     /// on a tab is only looked for on that tab, and a key without a tab matches a live key by its part after the tab. A field on a tab that is not showing has no live field
     /// yet (-1): the replay shows the tab first.</summary>
-    public static int[] Match(IReadOnlyList<FieldChange> recorded, IReadOnlyList<LiveField> live)
+    public static int[] Match(IReadOnlyList<FieldChange> recorded, IReadOnlyList<LiveField> live, bool strictPlaces = true, List<int>? fellBack = null,
+        IReadOnlyList<FieldChange>? layout = null, bool usePlaces = true)
     {
+        var scales = new Dictionary<string, (double Sx, double Sy)>(StringComparer.OrdinalIgnoreCase);
         var result = new int[recorded.Count];
         var used = new HashSet<int>();
         for (int i = 0; i < recorded.Count; i++)
@@ -100,7 +106,7 @@ public static class FillMatcher
             var rTab = TabOfChange(r);
             var rKey = TabPath.Unqualified(r.Key);
             // a tick of a tree item is set through its tree: the live field is the tree (the item may not exist yet, a lazily filled node is opened by the fill); several ticks share it
-            if (TreeChecks.Is(r.Kind)) { result[i] = Match(new[] { TreeChecks.TreeOf(r) }, live)[0]; continue; }
+            if (TreeChecks.Is(r.Kind)) { result[i] = Match(new[] { TreeChecks.TreeOf(r) }, live, strictPlaces)[0]; continue; }
             // a control's own name (WinForms) is stable between runs: it decides before any label
             if (rKey.StartsWith("name:", StringComparison.Ordinal))
             {
@@ -118,6 +124,35 @@ public static class FillMatcher
             // dialog has no tab for any field and still finds the one on its page
             if (rTab.Length == 0 && same.Any(j => live[j].Tab.Length == 0)) same.RemoveAll(j => live[j].Tab.Length != 0);
             int pick = -1;
+            // a field with no label and no id of its own (`label:#203#3`, the count of the boxes in the order the dialog lists them, which moves when the page makes boxes again) that was recorded with its place.
+            // (a) A step whose recording saw no box made or destroyed, in a live dialog that made none under the filler: when the live boxes with that label are the same kinds in the same order as the recorded
+            //     ones, the count decides, as in 0.6.24 (a resized dialog moves its boxes, a box anchored to the bottom or right lands on another box's recorded place): the place is not consulted.
+            // (b) A recording that saw boxes made or destroyed, or a live dialog that has made one, or live boxes that are not the recorded layout: the place decides, and only (c) on a page the size it was
+            //     (within `PlaceScale.SizeSlack`) or whose scale most places of that page confirm (`PlaceScale`). On another size with no confirmed scale no place is matched, nothing is guessed: the replay stops and says so.
+            //     Two boxes that fit about equally well are no match either. A live dialog that gives no places (UI Automation) is matched by count.
+            int placeJ = -1;
+            if (usePlaces && same.Count > 0 && r.Place is { } want && OccurrenceOf(rKey) != null && FieldWords.IsFallbackLabel(r.Label) && same.Any(j => live[j].Place != null))
+            {
+                var cand = same.Where(j => !used.Contains(j) && KindsMatch(r.Kind, live[j].Kind) && live[j].Place != null).ToList();
+                var fits = new List<(int J, int D)>();
+                foreach (var j in cand) if (PlaceScale.SameSize(want, live[j].Place!.Value) && want.Fit(live[j].Place!.Value) is { } d) fits.Add((j, d));
+                bool countDecides = !strictPlaces && LayoutAgrees(r, layout ?? recorded, live, same);
+                if (fits.Count == 0 && !countDecides)
+                {
+                    // as recorded nothing fits on a page of that size: a uniform small drift of boxes placed in scaled pixels is tried, only when at least three places of the page and most of them confirm it
+                    var tabKey = TabOfChange(r) + "|" + want.Text.Split('@').ElementAtOrDefault(1);
+                    if (!scales.TryGetValue(tabKey, out var f)) scales[tabKey] = f = PlaceScale.Decide(layout ?? recorded, live, TabOfChange(r), want);
+                    if (f != (1.0, 1.0)) foreach (var j in cand) if (want.Fit(live[j].Place!.Value, f.Sx, f.Sy) is { } d) fits.Add((j, d));
+                }
+                fits.Sort((x, y) => x.D.CompareTo(y.D));
+                bool clear = fits.Count == 1 || (fits.Count > 1 && fits[1].D - fits[0].D >= 2);
+                if (countDecides) { if (clear) placeJ = fits[0].J; }
+                else
+                {
+                    if (clear) { pick = fits[0].J; used.Add(pick); result[i] = pick; }
+                    continue;
+                }
+            }
             if (same.Count > 0)
             {
                 if (OccurrenceOf(rKey) is { } n) { if (n <= same.Count) pick = same[n - 1]; }
@@ -134,9 +169,25 @@ public static class FillMatcher
                 for (int j = 0; j < live.Count; j++)
                     if (!used.Contains(j) && TabPath.Unqualified(live[j].Key) == rKey && KindsMatch(r.Kind, live[j].Kind) && TabOk(rTab, live[j].Tab)) { pick = j; break; }
             }
+            if (placeJ != pick && pick >= 0 || placeJ >= 0 && pick < 0) fellBack?.Add(i);   // the count decided and the place would have named another box (or none): the filler logs it
             if (pick >= 0) { used.Add(pick); result[i] = pick; }
         }
         return result;
+    }
+
+    /// <summary>Do the live fields with the label of <paramref name="r"/> (on its tab) have the kinds, in the order, that the recorded layout has for that label? The recorded layout is the step's values and `state` (their
+    /// keys `label:L#n` give the order). Without a complete recorded sequence (a recording with no `state`) it is not known and the count rule stays as it was.</summary>
+    static bool LayoutAgrees(FieldChange r, IReadOnlyList<FieldChange> layout, IReadOnlyList<LiveField> live, List<int> same)
+    {
+        var tab = TabOfChange(r);
+        var rec = new SortedDictionary<int, string>();
+        foreach (var c in layout)
+            if (SameLabel(c.Label, r.Label) && DialogFieldsCore.SortOf(c.Kind) == DialogFieldsCore.SortOf(r.Kind) && TabPath.Same(TabOfChange(c), tab) && OccurrenceOf(TabPath.Unqualified(c.Key)) is { } n && !rec.ContainsKey(n)) rec[n] = c.Kind;
+        if (rec.Count == 0 || rec.Keys.Max() != rec.Count) return true;   // not a complete sequence: not known
+        if (rec.Count != same.Count) return false;
+        int k = 0;
+        foreach (var kind in rec.Values) if (!KindsMatch(kind, live[same[k++]].Kind)) return false;
+        return true;
     }
 
     /// <summary>The value a field has when the change is done: the `after` text; a radio recorded per button ("on") means that button's label.</summary>
@@ -148,6 +199,10 @@ public static class FillMatcher
     public static bool Satisfied(FieldChange c, string? current) =>
         current != null && c.Kind == ListSelection.Kind ? current == ListSelection.Key(ListSelection.ItemsOf(c)) :   // current is ListSelection.Key of the live items (DialogFill.LiveValue)
         current != null && (c.Kind == "radio" && c.After == "on" && current is "on" or "off" ? current == "on" : ValueMatches(c.Kind, Expected(c), current));
+
+    /// <summary>" (it shows 12" now)": what a box named by its place shows when a value did not go in, so a person finds the right one. Nothing for a field with a label of its own, or when the dialog did not show a value.</summary>
+    public static string ShowsNow(FieldChange c, FieldFillResult? result) =>
+        c.Words != null && result?.Now is { Length: > 0 } now ? $" (it shows {now} now)" : "";
 
     public static bool IsNoOp(FieldChange c) => c.Kind == "radio" && c.After is "" or "off";
 
@@ -198,14 +253,18 @@ public static class FillMatcher
         if (vals.Count == 0) { sb.Append($"Close it with {close}{see}."); return sb.ToString(); }
         int done = 0;
         var left = new List<(string Tab, string Phrase)>();
+        bool noPlace = false;
         for (int i = 0; i < vals.Count; i++)
         {
             if (i < results.Count && results[i].Status == FieldFillResult.Applied) { done++; continue; }
             var d = DialogFieldsCore.Describe(vals[i]);
-            if (d != null) left.Add((TabOfChange(vals[i]), char.ToLowerInvariant(d[0]) + d[1..]));
+            if (FieldWords.NeedsNoPlaceNote(vals[i])) noPlace = true;
+            if (d != null) left.Add((TabOfChange(vals[i]), char.ToLowerInvariant(d[0]) + d[1..] + ShowsNow(vals[i], i < results.Count ? results[i] : null)));
         }
         if (left.Count == 0) sb.Append($"Filled all {vals.Count} values; close it with {close}{see}.");
         else sb.Append($"Filled {done} of {vals.Count} values; {string.Join(", ", TabWording.Phrases(left))} yourself, then close it with {close}{see}.");
+        if (noPlace) sb.Append(' ').Append(char.ToUpperInvariant(FieldWords.NoPlaceNote[0])).Append(FieldWords.NoPlaceNote[1..]).Append('.');
+        foreach (var h in results.Where(r => r.Status != FieldFillResult.Applied && r.Hint != null).Select(r => r.Hint!).Distinct()) sb.Append(' ').Append(h);
         return sb.ToString();
     }
 }

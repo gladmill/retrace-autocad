@@ -20,6 +20,7 @@ public static class DialogState
             var d = new Dictionary<string, object?> { ["key"] = f.Key, ["label"] = f.Label, ["kind"] = f.Kind, ["value"] = f.Value };
             if (f.Tab.Length > 0) d["tab"] = f.Tab;
             if (f.Items != null) d["items"] = ListSelection.ToJson(f.Items);
+            FieldPlace.Write(d, f.Place);
             return d;
         }).ToList();
 
@@ -31,7 +32,7 @@ public static class DialogState
         if (!e.TryGetProperty("state", out var arr) || arr.ValueKind != JsonValueKind.Array) return list;
         string S(JsonElement f, string k) => f.TryGetProperty(k, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() ?? "" : "";
         foreach (var f in arr.EnumerateArray())
-            if (f.ValueKind == JsonValueKind.Object) list.Add(new FieldChange(S(f, "key"), S(f, "label"), S(f, "kind"), "", S(f, "value"), S(f, "tab"), ListSelection.ItemsFromJson(f)));
+            if (f.ValueKind == JsonValueKind.Object) list.Add(new FieldChange(S(f, "key"), S(f, "label"), S(f, "kind"), "", S(f, "value"), S(f, "tab"), ListSelection.ItemsFromJson(f), FieldPlace.FromJson(f), FieldPlace.OrderFromJson(f)));
         return list;
     }
 
@@ -46,7 +47,7 @@ public static class DialogState
 
     /// <summary>An entry the replay never looks at: tree check boxes (a recording of the first build may have them), and a control the recorded changes of the same press set (a recorded change wins; the recorder never writes both for one key).</summary>
     static bool Skipped(FieldChange c, IReadOnlyList<FieldChange> changes) =>
-        c.Kind == TreeChecks.Kind || changes.Any(x => string.Equals(x.Key, c.Key, StringComparison.Ordinal));
+        c.Kind == TreeChecks.Kind || changes.Any(x => string.Equals(DialogFieldsCore.IdentOf(x), DialogFieldsCore.IdentOf(c), StringComparison.Ordinal));
 
     /// <summary>The selections to put back, in the order they are set: the trees, then the list views, then the list boxes (a list may refill when the tree selection changes), each group in recorded order.
     /// They are looked at <see cref="Moment.BeforeChanges"/> (the changes may depend on them: a row edited, a list changed in the tree node that is selected) and again <see cref="Moment.BeforePress"/>
@@ -66,7 +67,7 @@ public static class DialogState
 
     /// <summary>The keys that are in both the recorded changes and `state` of one press (our recorder never writes that): the recorded change wins, and the replay logs the key.</summary>
     public static List<string> Conflicts(IReadOnlyList<FieldChange>? state, IReadOnlyList<FieldChange>? changes) =>
-        (state ?? Array.Empty<FieldChange>()).Where(c => (changes ?? Array.Empty<FieldChange>()).Any(x => string.Equals(x.Key, c.Key, StringComparison.Ordinal))).Select(c => c.Key).Distinct().ToList();
+        (state ?? Array.Empty<FieldChange>()).Where(c => (changes ?? Array.Empty<FieldChange>()).Any(x => string.Equals(DialogFieldsCore.IdentOf(x), DialogFieldsCore.IdentOf(c), StringComparison.Ordinal))).Select(c => c.Key).Distinct().ToList();
 
     /// <summary>When the selections are looked at: before the recorded changes are applied, and once more right before the button is pressed (or OK / Cancel is).</summary>
     public enum Moment { BeforeChanges, BeforePress }

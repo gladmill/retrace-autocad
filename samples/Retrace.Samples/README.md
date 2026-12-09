@@ -117,6 +117,21 @@ The frame's view buttons are icon-only with tooltips (`Icon view`, `List view`, 
 
 OK / Add draw one TEXT per value (`name=...`, `date=...`, `dateEcho=...`, `ip=...`, `hotkey=<modifiers>/<vk>`, `products=...`, `tree=...`, `view=...`, `parts=...` ...), so a checkpoint tells a value the replay missed. Only made-up names are in the code.
 
+### A dialog whose boxes have no label (`DRAWMFCPLACED`)
+
+`DRAWMFCPLACED` (`MfcCommands.cs`, `../Retrace.MfcSample/PlacedDialog.cpp`: plain Win32 in the same DLL; build it as above) shows **Placed fields sample**, a native dialog made to have the structure of a dialog whose fields Retrace cannot tell apart by label or id:
+
+- A tab control (**Setup**, **Options**) and one child dialog (`#32770`) per tab, a few windows down: dialog > `Static` > a window of a registered class (`ATL:5a1f0c11`) > `Static` > { `SysTabControl32`, page, page }. The three windows above the tab control are control parents, as ATL hosts make them (without that a click on a combo spins the dialog manager).
+- Every edit, combo and check box on a page has control id 203, and so has the `Static` that shows the area (a value, not a label). Two check boxes outside the tabs (**Notify**, **Log**) have no text and id 0.
+- No `Static` holds a label: the page paints **Model**, **Type**, **Grade**, **Note** to the left of their boxes and **Width**, **Length**, **Height**, **Finish**, **Pattern** above theirs in `WM_PAINT`.
+- **Model** (Model A, Model B) destroys some of the boxes that depend on it (Length, Finish, Pattern) and makes them again: Model A has Width, Length, Height and Finish, Model B the same and a Pattern combo, with other defaults. Width and Height keep their windows (the model resets their text), and Grade is made before them. The new windows come last in the window list, so the count of `#203` boxes shifts while some of the old windows are still there. **Type** lists other items per model and sets the width box to the type's width. **Height** reformats when it loses the focus (`0` becomes `0"`).
+- The **Options** tab holds two panes made from one child dialog template, side by side (**Offset** edit and **Mode** combo in each, the same id 203 and the same places in each).
+- The parent tells the boxes apart by window handle, not by id. **Compute** shows the area. The dialog remembers the model it was closed with (OK) until AutoCAD restarts, so the layout it opens with can differ from the one at the recording.
+
+OK draws one TEXT per value (`model=...`, `type=...`, `width=...`, `length=...`, `height=...`, `finish=...`, `pattern=...`, `grade=...`, `round`, `lock`, `listall`, `area`, `pane1.offset`, `pane1.mode`, `pane2.offset`, `pane2.mode`, `notify`, `log`), so a checkpoint tells a value that went into the wrong box.
+`DRAWMFCNEST` opens `DRAWMFCPLACED` from a button of another dialog (**Launcher sample**: **Open placed...**), so the placed dialog is a nested dialog whose close is taken after its window is gone. `DRAWMFCRESIZE` is a resizable dialog (**Resizable fields sample**) with four unlabelled edits (id 203) and two check boxes with no text (id 0) anchored left and top, and two more edits and one check box anchored to the bottom and to the right (they move with the resize, 18 units apart down and 40 across); its size comes from `C:\\temp\\retrace-resize.txt` (extra width and height in dialog units, `0 0` when there is none), so a replay can open it at another size. `DRAWMFCPLACEDPX` is the same dialog with its boxes and its pages placed in pixels scaled by the font size, the way a host that lays out in code does; the font size is read from `C:\\temp\\retrace-placed-pt.txt` (9 when there is none), so a replay can ask for another scale without changing the display.
+Record: Model B, Type Medium, Width 15, Length 30, Height 7, Finish Polished, tick Lock, Compute, OK, a checkpoint.
+
 ## Practice workflow
 
 1. In the Retrace ribbon tab (see `../../README.md`): Record (name the test, e.g. `sample-basic`).

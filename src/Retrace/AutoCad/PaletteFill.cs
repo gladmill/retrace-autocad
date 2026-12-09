@@ -194,7 +194,7 @@ static class PaletteFill
 
     static string? FillWin32(IntPtr page, bool hidden, DialogReader.Win32Scan scan, List<FieldChange> values, string? title, FillRun run)
     {
-        var map = FillMatcher.Match(values, scan.Fields.Select(LiveField.Of).ToList());
+        var map = FillMatcher.Match(values, scan.Fields.Select(LiveField.Of).ToList(), false, null, null, false);
         // the one planner (Core/TabFill, as for a dialog); a palette has no timeout of its own: the replay retries the step for a while, so a value that waits is a problem to report
         var items = values.Select((v, i) => new FillItem(map[i] < 0 && FillMatcher.IsNoOp(v) ? "" : FillMatcher.TabOfChange(v), map[i] >= 0, !run.Done.Contains(i) && !FillMatcher.IsNoOp(v))).ToList();
         var plan = TabFill.Next(items, scan.Tabs, expired: false);
@@ -202,21 +202,21 @@ static class PaletteFill
         foreach (var i in TreeChecks.OrderForApply(values, plan.Set))
         {
             if (FillMatcher.Satisfied(values[i], DialogFill.LiveValue(scan, map[i], values[i]))) continue;   // already shows it: setting it again would fire its handlers again
-            if (DialogFill.ApplyWin32(scan.Fields[map[i]], scan.Handles[map[i]], values[i], run.Ticks) is { } err) return $"{values[i].Label}: {err}";
+            if (DialogFill.ApplyWin32(scan.Fields[map[i]], scan.Handles[map[i]], values[i], run.Ticks) is { } err) return $"{values[i].Shown}: {err}";
         }
         if (plan.Set.Count > 0)
         {
             var after = DialogReader.Scan(page, hidden, readTicks: false);
-            var map2 = FillMatcher.Match(values, after.Fields.Select(LiveField.Of).ToList());
+            var map2 = FillMatcher.Match(values, after.Fields.Select(LiveField.Of).ToList(), false, null, null, false);
             foreach (var i in plan.Set)
             {
-                var r = DialogFill.Verify(values[i], map2[i] < 0 ? null : DialogFill.LiveValue(after, map2[i], values[i]), FieldFillResult.Ok(values[i].Label), map2[i] < 0 ? null : DialogFill.LiveShown(after, map2[i], values[i]));
-                if (r.Status != FieldFillResult.Applied) return $"{values[i].Label}: {r.Message}";
+                var r = DialogFill.Verify(values[i], map2[i] < 0 ? null : DialogFill.LiveValue(after, map2[i], values[i]), FieldFillResult.Ok(values[i].Shown), map2[i] < 0 ? null : DialogFill.LiveShown(after, map2[i], values[i]));
+                if (r.Status != FieldFillResult.Applied) return $"{values[i].Shown}: {r.Message}";
                 run.Done.Add(i);
             }
             scan = after;
         }
-        if (plan.WaitFor >= 0) return $"no field \"{values[plan.WaitFor].Label}\" in the {title} palette";
+        if (plan.WaitFor >= 0) return $"no field \"{values[plan.WaitFor].Shown}\" in the {title} palette";
         if (plan.Switch == null) return null;
         // the target is worked out again on the rescan, by tab path: the controls and indexes of the first scan may be gone
         var next = TabPlan.Next(plan.SwitchPath, scan.Tabs);
@@ -229,21 +229,21 @@ static class PaletteFill
     static string? FillWpf(IntPtr page, bool hidden, List<FieldChange> values, string? title)
     {
         var scan = WpfPalette.ScanPage(page, hidden);
-        var map = FillMatcher.Match(values, scan.Fields.Select(LiveField.Of).ToList());
+        var map = FillMatcher.Match(values, scan.Fields.Select(LiveField.Of).ToList(), false, null, null, false);
         for (int i = 0; i < values.Count; i++)
         {
             if (FillMatcher.IsNoOp(values[i])) continue;
-            if (map[i] < 0) return $"no field \"{values[i].Label}\" in the {title} palette";
+            if (map[i] < 0) return $"no field \"{values[i].Shown}\" in the {title} palette";
             if (FillMatcher.Satisfied(values[i], scan.Fields[map[i]].Value)) continue;
-            if (WpfPalette.Apply(scan.Elements[map[i]], scan.Fields[map[i]], values[i]) is { } err) return $"{values[i].Label}: {err}";
+            if (WpfPalette.Apply(scan.Elements[map[i]], scan.Fields[map[i]], values[i]) is { } err) return $"{values[i].Shown}: {err}";
         }
         var after = WpfPalette.ScanPage(page, hidden);
-        map = FillMatcher.Match(values, after.Fields.Select(LiveField.Of).ToList());
+        map = FillMatcher.Match(values, after.Fields.Select(LiveField.Of).ToList(), false, null, null, false);
         for (int i = 0; i < values.Count; i++)
         {
             if (FillMatcher.IsNoOp(values[i])) continue;
-            var r = DialogFill.Verify(values[i], map[i] < 0 ? null : after.Fields[map[i]].Value, FieldFillResult.Ok(values[i].Label));
-            if (r.Status != FieldFillResult.Applied) return $"{values[i].Label}: {r.Message}";
+            var r = DialogFill.Verify(values[i], map[i] < 0 ? null : after.Fields[map[i]].Value, FieldFillResult.Ok(values[i].Shown));
+            if (r.Status != FieldFillResult.Applied) return $"{values[i].Shown}: {r.Message}";
         }
         return null;
     }
@@ -261,7 +261,7 @@ static class PaletteFill
             var scan = DialogReader.Scan(page, hidden, readTicks: false);
             if (scan.Fields.Count == 0 && scan.Buttons.Count == 0) return boxes;   // WPF: its controls have no windows
             var values = s.Values ?? new List<FieldChange>();
-            var map = FillMatcher.Match(values, scan.Fields.Select(LiveField.Of).ToList());
+            var map = FillMatcher.Match(values, scan.Fields.Select(LiveField.Of).ToList(), false, null, null, false);
             for (int i = 0; i < values.Count; i++)
                 if (map[i] >= 0 && !FillMatcher.IsNoOp(values[i]) && scan.Handles[map[i]].Count > 0)
                     boxes.Add(TdocTargets.FieldBox(values[i], scan.Handles[map[i]][0], null));

@@ -1,6 +1,6 @@
 # First run in AutoCAD 2024: checklist
 
-The AutoCAD 2024 build (R24.3, .NET Framework 4.8) is built and tested without AutoCAD by us. A user has run the 0.6.17 build in an AutoCAD 2024 vertical product and reported that it loads from the new folder layout, that the record-start tab switch and the centred windows work there, and that the Excel links are gone (no detailed results); nothing new in 0.6.19 to 0.6.24 (the evidence pictures, the document wording, the late palette box, the removal of the word "recorded" from the documents, the `sdi` fields of the recording header and the result file, the typing after an SDI switch, the start of a test over COM under SDI, the setting `sdiDiscardChanges`, the dialog state, the live checklist of Step mode at a dialog) has been run there.
+The AutoCAD 2024 build (R24.3, .NET Framework 4.8) is built and tested without AutoCAD by us. A user has run the 0.6.17 build in an AutoCAD 2024 vertical product and reported that it loads from the new folder layout, that the record-start tab switch and the centred windows work there, and that the Excel links are gone (no detailed results); nothing new in 0.6.19 to 0.6.25 (the evidence pictures, the document wording, the late palette box, the removal of the word "recorded" from the documents, the `sdi` fields of the recording header and the result file, the typing after an SDI switch, the start of a test over COM under SDI, the setting `sdiDiscardChanges`, the dialog state, the live checklist of Step mode at a dialog, boxes with no label told by place) has been run there.
 Whoever has AutoCAD 2024 can settle that in about half an hour with the steps below. Write down what differs; "it worked" is a result too.
 Close AutoCAD before each install step; use a test drawing and generic names only.
 
@@ -60,6 +60,10 @@ c. Open a palette set that has Auto-hide on from a Quick Access Toolbar or ribbo
 ## 5c. Step mode at a dialog (`RETRACESTEP`)
 
 21. Record a test that opens a dialog with a few buttons or tabs (for example `UNITS`: change a value, press OK). Run `RETRACESTEP`, pick the test and press Next until the step before the dialog: the replay window says that a dialog follows. Press Next: the replay runs the command and the dialog opens. Do the dialog by hand. Expected: the window lists the parts of the recording with a `→` on each line still to do and a `✓` once the dialog has it; change the value and press the buttons in the recorded order and the list moves on; a wrong press is said under the current part; when the dialog closes the step is done with no second Next. The list reads the dialog with the same readers the recorder uses; this has not been run in AutoCAD 2024. Send what the window said if it differs.
+
+## 5d. A dialog whose boxes have no label (`place`)
+
+22. Only if you have a native (C++) dialog that paints its labels itself, gives every edit and drop-down list of a page one control id and makes its boxes again when a drop-down list changes (the MFC sample's `DRAWMFCPLACED` is such a dialog; see the README, "Dialogs whose boxes have no label"). Record a test that changes the drop-down list that decides the others first, then a few of the boxes it made, and press OK. Expected: the `dialog_values` line of `recording.jsonl` has `place`, `page`, `pageAt` and `order` per field and `rebuilt` on the event; `RETRACERUN` passes with every value in its own box, and a value the dialog refuses stops the replay with words that name the box by where it is (for example "the 2nd drop-down list in row 1"). The recorder reads boxes with the same window calls on 2024; this has not been run in AutoCAD 2024. Send the `dialog_values` line and what the replay said if it differs.
 
 ## 6. Report
 

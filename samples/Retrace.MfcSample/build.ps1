@@ -20,7 +20,7 @@ $bat = Join-Path $Out 'build.cmd'
 call "$vcvars" $arch >nul || exit /b 1
 cd /d "$src"
 rc /nologo /fo "$obj\MfcSample.res" MfcSample.rc || exit /b 2
-cl /nologo /W3 /EHsc /MD /LD /D_AFXDLL /D_UNICODE /DUNICODE /DWIN32 /D_WINDOWS /D_USRDLL /D_WINDLL /Fo"$obj\\" /Fe"$Out\Retrace.MfcSample.dll" MfcSample.cpp "$obj\MfcSample.res" /link /MACHINE:X64 /SUBSYSTEM:WINDOWS || exit /b 3
+cl /nologo /W3 /EHsc /MD /LD /D_AFXDLL /D_UNICODE /DUNICODE /DWIN32 /D_WINDOWS /D_USRDLL /D_WINDLL /Fo"$obj\\" /Fe"$Out\Retrace.MfcSample.dll" MfcSample.cpp PlacedDialog.cpp "$obj\MfcSample.res" /link /MACHINE:X64 /SUBSYSTEM:WINDOWS || exit /b 3
 "@ | Set-Content -Encoding ASCII $bat
 & cmd.exe /c $bat
 if ($LASTEXITCODE -ne 0) { throw "build failed (step exit code $LASTEXITCODE)" }

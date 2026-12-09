@@ -162,7 +162,7 @@ public sealed class RecordingState
 }
 
 /// <summary>A dialog field that changed while the dialog was open. Kind: edit | check | radio | combo | list | slider | tree. Tab: the tab it is on ("Lines", "Fit › Text placement"), "" for none.</summary>
-public sealed record RecordingDialogValue(string Label, string Kind, string Before, string After, string Tab = "", IReadOnlyList<Retrace.Core.ListItem>? Items = null);
+public sealed record RecordingDialogValue(string Label, string Kind, string Before, string After, string Tab = "", IReadOnlyList<Retrace.Core.ListItem>? Items = null, string? Words = null);
 
 /// <summary>A push button (not OK / Cancel) clicked in a dialog (a `dialog_click` event): the fields changed since the dialog opened or since the click before,
 /// and the dialogs the click opened. A nested dialog is part of the click that opened it, not a step of its own.</summary>
@@ -400,8 +400,11 @@ public static class RecordingReader
     }
 
     /// <summary>The changed fields of a `fields` array (`dialog_values`, `dialog_click`) added to <paramref name="into"/>; anything but an array of objects adds none.</summary>
-    static void AddValues(List<RecordingDialogValue> into, JsonElement fields) =>
-        into.AddRange(Retrace.Core.DialogNesting.FieldsOf(fields).Select(f => new RecordingDialogValue(f.Label, f.Kind, f.Before, f.After, Retrace.Core.FillMatcher.TabOfChange(f), f.Items)));
+    static void AddValues(List<RecordingDialogValue> into, JsonElement fields, JsonElement? ev = null) =>
+        // a field with no label of its own that the recording tells the place of is named by where it is (the event's `state` and `fields` tell the page), in the order the person changed them (Core/FieldWords). The
+        // label stays what the recording says (a pick is paired with the value it explains by it), and a recording without places is worded as it always was: the words are only a separate display text.
+        into.AddRange(Retrace.Core.FieldWords.Prepare(Retrace.Core.DialogNesting.FieldsOf(fields), ev is { } e ? Retrace.Core.DialogState.OfEvent(e) : null)
+            .Select(f => new RecordingDialogValue(f.Label, f.Kind, f.Before, f.After, Retrace.Core.FillMatcher.TabOfChange(f), f.Items, f.Place != null ? f.Words : null)));
 
     public static void BuildSteps(RecordingSession s)
     {
@@ -579,7 +582,7 @@ public static class RecordingReader
                         vd.ClosedT = e.T;
                         vd.ValuesRead = e.Raw.TryGetProperty("read", out var rd) && rd.ValueKind == JsonValueKind.Number && rd.TryGetInt32(out var rn) ? rn : 0;
                         vd.Values.Clear();
-                        if (e.Raw.TryGetProperty("fields", out var fs)) AddValues(vd.Values, fs);
+                        if (e.Raw.TryGetProperty("fields", out var fs)) AddValues(vd.Values, fs, e.Raw);
                         // a dialog that opened inside another one (`parent`) belongs to the click that opened it: not a step of its own
                         if (e.Raw.TryGetProperty("parent", out var parV) && parV.ValueKind == JsonValueKind.Number && parV.TryGetInt64(out var parN) && modalByN.TryGetValue(parN, out var outer)
                             && !ReferenceEquals(outer, vd) && outer.Clicks.Count > 0
@@ -606,7 +609,7 @@ public static class RecordingReader
                     if (e.Raw.TryGetProperty("for", out var clickFor) && clickFor.ValueKind == JsonValueKind.Number && clickFor.TryGetInt64(out var clickN) && modalByN.TryGetValue(clickN, out var clicked))
                     {
                         var click = new RecordingDialogClick { Button = e.Str("button") ?? "", Kind = Retrace.Core.DialogClickKinds.Of(e.Str("kind")), Path = e.Str("path") ?? "", TreeLabel = e.Str("treeLabel") ?? "", T = e.T, Tab = e.Str("tab") ?? "" };
-                        if (e.Raw.TryGetProperty("fields", out var cfs)) AddValues(click.Values, cfs);
+                        if (e.Raw.TryGetProperty("fields", out var cfs)) AddValues(click.Values, cfs, e.Raw);
                         click.FieldState.AddRange(Retrace.Core.DialogState.OfEvent(e.Raw));
                         clicked.Clicks.Add(click);
                         clickShots = click.Shots;
@@ -628,7 +631,7 @@ public static class RecordingReader
                         if (modalByN.TryGetValue(menuN, out var menuDialog))
                         {
                             var menuClick = new RecordingDialogClick { Button = menu.ButtonText, Menu = menu, T = e.T, Tab = e.Str("tab") ?? "" };
-                            if (e.Raw.TryGetProperty("fields", out var mfs)) AddValues(menuClick.Values, mfs);
+                            if (e.Raw.TryGetProperty("fields", out var mfs)) AddValues(menuClick.Values, mfs, e.Raw);
                             menuDialog.Clicks.Add(menuClick);
                         }
                         break;
@@ -637,7 +640,7 @@ public static class RecordingReader
                     bool joinMenu = palette != null && s.Steps.Count > 0 && ReferenceEquals(s.Steps[^1], palette) && palette.Native == null && palette.Text == null && palette.DialogTitle == menuPalette && palette.Panel == menuSet;
                     if (!joinMenu) { palette = new RecordingStep { Kind = "palette", T = e.T, N = e.N, DialogTitle = menuPalette, Panel = menuSet }; s.Steps.Add(palette); }
                     palette!.Menu = menu; palette.Text = menu.ButtonText;
-                    if (e.Raw.TryGetProperty("fields", out var pmf)) AddValues(palette.Values, pmf);
+                    if (e.Raw.TryGetProperty("fields", out var pmf)) AddValues(palette.Values, pmf, e.Raw);
                     break;
                 }
                 case "native_click":

@@ -47,7 +47,7 @@ sealed partial class DialogWatch
         public int ForN;
         public string? Title;
         public string Source = "win32";
-        public readonly FieldTracker Tracker = new();
+        public readonly FieldTracker Tracker = new() { Alive = h => Native.Exists((IntPtr)h) };
         public long LastReadMs = -100000;
         public Task? Uia;
         /// <summary>The child window classes of this window were written to retrace.log (once, at the first button click that changed no field).</summary>

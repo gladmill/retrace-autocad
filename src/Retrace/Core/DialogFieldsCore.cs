@@ -13,16 +13,26 @@ public readonly record struct Box(int Left, int Top, int Right, int Bottom)
 /// for a tree the texts of the selected item and its parents from the top level down, joined with " › " ("" when nothing is selected: see <see cref="TreePath"/>).</summary>
 /// <remarks>Tab: the tab the field sits on (<see cref="TabPath"/>: "Lines", "Fit › Text placement"), "" for a field on no tab and in every dialog without tab controls. In a dialog with tabs the
 /// key names the tab too (<c>tab:Lines|id:1001</c>), so two pages that reuse a control id are two fields.</remarks>
-public sealed record DialogField(string Key, string Label, string Kind, string Value, string Tab = "", IReadOnlyList<ListItem>? Items = null);
+/// <remarks>Place: where the field sits on its page (<see cref="FieldPlace"/>); only in a dialog that has a field with no label and no control id of its own (the fallback key <c>label:#203#3</c>), then for every field of it. Window: the handle of the control in the
+/// read that made this field (never recorded): the tracker tells a box that was destroyed and created again from the same box.</remarks>
+public sealed record DialogField(string Key, string Label, string Kind, string Value, string Tab = "", IReadOnlyList<ListItem>? Items = null, FieldPlace? Place = null, long Window = 0, long PageWindow = 0);
 
 /// <summary>A control as the reader saw it, before grouping and keying.
 /// Kind "radio" = a Win32 radio button (value "on"/"off"; consecutive radios form a group), "radio1" = a stand-alone radio (UI Automation).
 /// Name: the control's own name where the toolkit has one (WinForms <c>Control.Name</c>): stable between runs, unlike WinForms window ids.
 /// Tab: the tab it sits on, "" for none.</summary>
-public sealed record RawControl(int Id, string Label, string Kind, string Value, bool GroupStart = false, long Parent = 0, string? Name = null, string Tab = "", IReadOnlyList<ListItem>? Items = null);
+public sealed record RawControl(int Id, string Label, string Kind, string Value, bool GroupStart = false, long Parent = 0, string? Name = null, string Tab = "", IReadOnlyList<ListItem>? Items = null, FieldPlace? Place = null);
 
 /// <summary>One field that changed. Tab: the tab it is on ("" = none or not recorded: a recording from before tabs was read).</summary>
-public sealed record FieldChange(string Key, string Label, string Kind, string Before, string After, string Tab = "", IReadOnlyList<ListItem>? Items = null);
+public sealed record FieldChange(string Key, string Label, string Kind, string Before, string After, string Tab = "", IReadOnlyList<ListItem>? Items = null, FieldPlace? Place = null, int Order = 0)
+{
+    /// <summary>What a person calls the field when it has only the fallback label: "the 2nd box in row 3" (<see cref="FieldWords"/>). Null: the label is its name. Never recorded; made when a recording is read.</summary>
+    public string? Words { get; init; }
+    /// <summary>The field's name for a person: <see cref="Words"/> when it has them, else its label.</summary>
+    public string Shown => Words ?? Label;
+    /// <summary>The recorder saw a box of the dialog made or destroyed while the dialog was open (<c>rebuilt</c> of the event): places decide for the count-keyed fields of such a step (see <see cref="FillMatcher.Match"/>).</summary>
+    public bool Rebuilt { get; init; }
+}
 
 public static class DialogFieldsCore
 {
@@ -92,18 +102,18 @@ public static class DialogFieldsCore
         switch (c.Kind)
         {
             case "check":
-                return c.After == "on" ? $"Tick {c.Label}" : c.After == "off" ? $"Untick {c.Label}" : $"Set {c.Label} to {c.After}";
+                return c.After == "on" ? $"Tick {c.Shown}" : c.After == "off" ? $"Untick {c.Shown}" : $"Set {c.Shown} to {c.After}";
             case "radio":
                 var chosen = c.After == "on" ? c.Label : c.After is "off" or "" ? null : c.After;
                 return chosen == null ? null : $"Choose {chosen}";
             case "treecheck":
                 return TreeChecks.Describe(c);
             case "tree":
-                return c.After.Length == 0 ? $"Clear the selection in {c.Label}" : $"Select {c.After} in {c.Label}";
+                return c.After.Length == 0 ? $"Clear the selection in {c.Shown}" : $"Select {c.After} in {c.Shown}";
             case ListSelection.Kind:
-                return ListSelection.Sentence(c.After, c.Label, x => x, x => x, c.Items);
+                return ListSelection.Sentence(c.After, c.Shown, x => x, x => x, c.Items);
             default:
-                return c.After.Length == 0 ? $"Clear {c.Label}" : $"Set {c.Label} to {c.After}";
+                return c.After.Length == 0 ? $"Clear {c.Shown}" : $"Set {c.Shown} to {c.After}";
         }
     }
 
@@ -138,14 +148,14 @@ public static class DialogFieldsCore
     /// (one, or all radios of a group). The filler uses it to find the live control behind a field.</summary>
     public static List<(DialogField Field, IReadOnlyList<int> Raw)> BuildMapped(IReadOnlyList<RawControl> raw)
     {
-        var items = new List<(int Id, string Label, string Kind, string Value, List<int> Raw, string? Name, string Tab, IReadOnlyList<ListItem>? Sel)>();
+        var items = new List<(int Id, string Label, string Kind, string Value, List<int> Raw, string? Name, string Tab, IReadOnlyList<ListItem>? Sel, FieldPlace? Place)>();
         var group = new List<RawControl>();
         var groupIdx = new List<int>();
         void Flush()
         {
             if (group.Count == 0) return;
             var sel = group.FirstOrDefault(r => r.Value == "on");
-            items.Add((group[0].Id, string.Join(" / ", group.Select(r => r.Label)), "radio", sel?.Label ?? "", new List<int>(groupIdx), null, group[0].Tab, null));
+            items.Add((group[0].Id, string.Join(" / ", group.Select(r => r.Label)), "radio", sel?.Label ?? "", new List<int>(groupIdx), null, group[0].Tab, null, group[0].Place));
             group.Clear(); groupIdx.Clear();
         }
         for (int ri = 0; ri < raw.Count; ri++)
@@ -158,7 +168,7 @@ public static class DialogFieldsCore
                 continue;
             }
             Flush();
-            items.Add((r.Id, r.Label, r.Kind == "radio1" ? "radio" : r.Kind, r.Value, new List<int> { ri }, r.Name, r.Tab, r.Items));
+            items.Add((r.Id, r.Label, r.Kind == "radio1" ? "radio" : r.Kind, r.Value, new List<int> { ri }, r.Name, r.Tab, r.Items, r.Place));
         }
         Flush();
 
@@ -172,6 +182,15 @@ public static class DialogFieldsCore
         foreach (var i in items) if (!string.IsNullOrEmpty(i.Name)) nameCount[(SortOf(i.Kind), i.Tab, i.Name)] = nameCount.GetValueOrDefault((SortOf(i.Kind), i.Tab, i.Name)) + 1;
         var labelSeen = new Dictionary<(int, string, string), int>();
         var result = new List<(DialogField, IReadOnlyList<int>)>();
+        // a field keyed by its count alone (no name, no unique id, and no label of its own: the id stands in for it) is told by its place; when the dialog has one, every field of it carries its place
+        // (the rows and columns a person is told are counted among all of them). A dialog without such a field is read and recorded exactly as before.
+        bool anyUnlabelled = false;
+        foreach (var i in items)
+        {
+            bool byName = !string.IsNullOrEmpty(i.Name) && nameCount[(SortOf(i.Kind), i.Tab, i.Name)] == 1;
+            bool byId = i.Id is not (0 or -1 or 0xFFFF) && idCount[(SortOf(i.Kind), i.Tab, i.Id)] == 1;
+            if (!byName && !byId && i.Place != null && FieldWords.IsFallbackLabel(i.Label)) anyUnlabelled = true;
+        }
         foreach (var i in items)
         {
             int sort = SortOf(i.Kind);
@@ -179,7 +198,7 @@ public static class DialogFieldsCore
             var key = !string.IsNullOrEmpty(i.Name) && nameCount[(sort, i.Tab, i.Name)] == 1 ? $"name:{i.Name}"
                     : i.Id is not (0 or -1 or 0xFFFF) && idCount[(sort, i.Tab, i.Id)] == 1 ? $"id:{i.Id}" : $"label:{i.Label}#{occ}";
             // a list view's value is the set of selected items: never cut (the items are kept beside it)
-            result.Add((new DialogField(TabPath.Qualify(key, i.Tab), i.Label, i.Kind, i.Kind == ListSelection.Kind ? i.Value : Clip(i.Value), i.Tab, i.Sel), i.Raw));
+            result.Add((new DialogField(TabPath.Qualify(key, i.Tab), i.Label, i.Kind, i.Kind == ListSelection.Kind ? i.Value : Clip(i.Value), i.Tab, i.Sel, anyUnlabelled ? i.Place : null), i.Raw));
         }
         // A list view is numbered among list views only, so its key can equal the key of another field (an unlabelled control with id 0 next to an edit with the same label): the list view is then told
         // by its kind, so the tracker and the matcher keep two fields. Only list views are touched; a tree sharing a key with another field is as it always was, and a key that did not collide is unchanged.
@@ -192,40 +211,74 @@ public static class DialogFieldsCore
             var k = f.Key;
             if (others.Contains(k) || !seen.Add(k)) { k += "~" + ListSelection.Kind; seen.Add(k); result[n] = (f with { Key = k }, idx); }
         }
+        // two fields of one read that would have one identity by place (the page is not told apart, or the places agree) keep the count identity and get no place: a collision never merges two boxes
+        var byIdent = result.GroupBy(r => IdentOf(r.Item1), StringComparer.Ordinal).Where(g => g.Key.StartsWith("place:", StringComparison.Ordinal) && g.Count() > 1).Select(g => g.Key).ToHashSet(StringComparer.Ordinal);
+        if (byIdent.Count > 0)
+            for (int n = 0; n < result.Count; n++)
+                if (byIdent.Contains(IdentOf(result[n].Item1))) result[n] = (result[n].Item1 with { Place = null }, result[n].Item2);
         return result;
     }
 
     /// <summary>Same value? A list view's selections are compared by their items (the text of the value is for display); anything else by its text.</summary>
-    static bool SameValue(DialogField a, DialogField b) =>
+    internal static bool SameValue(DialogField a, DialogField b) =>
         a.Kind == ListSelection.Kind && a.Items != null && b.Items != null
             ? ListSelection.Key(a.Items) == ListSelection.Key(b.Items)   // text and occurrence; the row only of a blank item: a sorted or inserted row is no change
             : string.Equals(a.Value, b.Value, StringComparison.Ordinal);
 
     /// <summary>Fields whose value differs between the two snapshots (matched by key; fields only in one of them are not changes).</summary>
-    public static List<FieldChange> Diff(IReadOnlyList<DialogField> before, IReadOnlyList<DialogField> after)
+    public static List<FieldChange> Diff(IReadOnlyList<DialogField> before, IReadOnlyList<DialogField> after, Func<string, int>? orderOf = null)
     {
         var b = new Dictionary<string, DialogField>();
-        foreach (var f in before) b[f.Key] = f;
+        foreach (var f in before) b[IdentOf(f)] = f;
         var changes = new List<FieldChange>();
         foreach (var f in after)
-            if (b.TryGetValue(f.Key, out var o) && !SameValue(o, f))
-                changes.Add(new FieldChange(f.Key, f.Label, f.Kind, o.Value, f.Value, f.Tab, f.Items));
+            if (b.TryGetValue(IdentOf(f), out var o) && !SameValue(o, f))
+                changes.Add(new FieldChange(f.Key, f.Label, f.Kind, o.Value, f.Value, f.Tab, f.Items, f.Place, orderOf?.Invoke(IdentOf(f)) ?? 0));
         return changes;
     }
+
+    /// <summary>What makes two reads of a dialog one field: its key, except for a field keyed by its count (<c>label:#203#3</c>) that has a place: that one is its tab, kind, label and place, because the count moves when the page
+    /// destroys and creates boxes while the place of a box does not. A field without a place (every field of an older recording or of a dialog with proper labels) is its key, as before.</summary>
+    public static string IdentOf(DialogField f) =>
+        f.Place is { } p && FillMatcher.OccurrenceOf(f.Key) != null && FieldWords.IsFallbackLabel(f.Label) ? $"place:{f.Tab}|{f.Kind}|{f.Label}@{p.Text}" : f.Key;
+
+    /// <summary>The identity of a recorded change, the same as <see cref="IdentOf(DialogField)"/> of the field it was made from.</summary>
+    public static string IdentOf(FieldChange c) =>
+        c.Place is { } p && FillMatcher.OccurrenceOf(c.Key) != null && FieldWords.IsFallbackLabel(c.Label) ? $"place:{c.Tab}|{c.Kind}|{c.Label}@{p.Text}" : c.Key;
 }
 
-/// <summary>Remembers, per field key, the first value ever read (the baseline) and the latest one. A field that only becomes visible
-/// later (another tab page) gets its first-seen value as baseline. Thread safe: UI Automation reads arrive from a pool thread.</summary>
+/// <summary>Remembers, per field (<see cref="DialogFieldsCore.IdentOf(DialogField)"/>: its key, or for a field with no label and no id of its own its place), the first value ever read (the baseline) and the latest one. A field that only
+/// becomes visible later (another tab page) gets its first-seen value as baseline. A field with a place whose window is not the one it was read in before is a box the dialog made again: it is a new field,
+/// its baseline is the value it has now (what the person changed in the box that is gone is not a change of this one). Every read is counted, and a field remembers the count of the read that first saw its
+/// value changed (<see cref="FieldChange.Order"/>: the order in which the person changed the fields). Thread safe: UI Automation reads arrive from a pool thread.</summary>
 public sealed class FieldTracker
 {
     readonly object _gate = new();
     readonly List<string> _order = new();
     readonly Dictionary<string, DialogField> _first = new(), _last = new();
+    readonly Dictionary<string, int> _changedAt = new();
+    int _reads;
+    bool _rebuilt;
+
+    /// <summary>Is a window still there? Set by the recorder (<c>IsWindow</c>); null in tests that do not care. Used to tell a box that was destroyed from one that is hidden on another tab.</summary>
+    public Func<long, bool>? Alive { get; set; }
+
+    /// <summary>A box of the dialog was made again or destroyed while it was open (a field with a place whose window changed, or whose window is gone): written as <c>rebuilt</c> on the events of the step.</summary>
+    public bool Rebuilt { get { lock (_gate) return _rebuilt; } }
+
+    /// <summary>The fields with a place whose window is gone are not changes any more: the person changed a box the dialog has destroyed since (a model that was switched back).</summary>
+    readonly HashSet<string> _gone = new();
+
+    bool Dead(string id) => Alive != null && _last.TryGetValue(id, out var f) && f.Place != null && f.Window != 0 && !Alive(f.Window);
+
+    /// <summary>Decided while the dialog lives (in <see cref="Observe"/>): the box's window is dead and the window that holds it (its page) is still there: the dialog destroyed that box (a model switched back). A box that goes with its page
+    /// (a tab page the program destroys when another one shows) is not gone: its change is the person's. Nothing is judged at or after the close.</summary>
+    bool DestroyedOnLivingPage(string id) => Dead(id) && _last[id].PageWindow != 0 && Alive!(_last[id].PageWindow);
 
     /// <summary>Number of fields seen so far.</summary>
     public int ReadCount { get { lock (_gate) return _order.Count; } }
 
-    /// <summary>The keys of the latest read that found fields: what was showing the last time the dialog was looked at (<see cref="State"/>).</summary>
+    /// <summary>The identities of the latest read that found fields: what was showing the last time the dialog was looked at (<see cref="State"/>).</summary>
     List<string> _latest = new();
 
     public void Observe(IEnumerable<DialogField> fields)
@@ -233,11 +286,26 @@ public sealed class FieldTracker
         lock (_gate)
         {
             var keys = new List<string>();
-            foreach (var f in fields)
+            _reads++;
+            var now = fields as IList<DialogField> ?? fields.ToList();
+            if (Alive != null && _order.Count > 0)
             {
-                if (!_first.ContainsKey(f.Key)) { _first[f.Key] = f; _order.Add(f.Key); }
-                _last[f.Key] = f;
-                keys.Add(f.Key);
+                var nowIds = now.Select(DialogFieldsCore.IdentOf).ToHashSet(StringComparer.Ordinal);
+                foreach (var id in _order.Where(id => !nowIds.Contains(id)).ToList()) { if (Dead(id)) _rebuilt = true; if (DestroyedOnLivingPage(id)) _gone.Add(id); }   // a box that was showing is destroyed (not just on a page that is not showing)
+            }
+            foreach (var f in now)
+            {
+                var id = DialogFieldsCore.IdentOf(f);
+                if (!_first.TryGetValue(id, out _)) { _first[id] = f; _order.Add(id); }
+                else
+                {
+                    var was = _last[id];
+                    if (f.Place != null && f.Window != 0 && was.Window != 0 && was.Window != f.Window) { _first[id] = f; _changedAt.Remove(id); _rebuilt = true; }   // a box made again
+                    else if (!DialogFieldsCore.SameValue(was, f)) _changedAt[id] = _reads;
+                }
+                _last[id] = f;
+                _gone.Remove(id);
+                keys.Add(id);
             }
             if (keys.Count > 0) _latest = keys;
         }
@@ -246,7 +314,10 @@ public sealed class FieldTracker
     public List<FieldChange> Changes()
     {
         lock (_gate)
-            return DialogFieldsCore.Diff(_order.Select(k => _first[k]).ToList(), _order.Select(k => _last[k]).ToList());
+        {
+            var ids = _order.Where(k => !_gone.Contains(k)).ToList();
+            return DialogFieldsCore.Diff(ids.Select(k => _first[k]).ToList(), ids.Select(k => _last[k]).ToList(), id => _changedAt.GetValueOrDefault(id)).Select(c => c with { Rebuilt = _rebuilt }).ToList();
+        }
     }
 
     /// <summary><see cref="Changes"/> as they would be if <paramref name="latest"/> had been observed now, without observing it (nothing is changed: a read that is kept only for the case it is needed).</summary>
@@ -255,8 +326,19 @@ public sealed class FieldTracker
         lock (_gate)
         {
             var last = new Dictionary<string, DialogField>(_last);
-            foreach (var f in latest) if (_first.ContainsKey(f.Key)) last[f.Key] = f;
-            return DialogFieldsCore.Diff(_order.Select(k => _first[k]).ToList(), _order.Select(k => last[k]).ToList());
+            var at = new Dictionary<string, int>(_changedAt);
+            var first = new Dictionary<string, DialogField>(_first);
+            foreach (var f in latest)
+            {
+                var id = DialogFieldsCore.IdentOf(f);
+                if (!_first.ContainsKey(id)) continue;
+                var was = last[id];
+                if (f.Place != null && f.Window != 0 && was.Window != 0 && was.Window != f.Window) { first[id] = f; at.Remove(id); }
+                else if (!DialogFieldsCore.SameValue(was, f)) at[id] = _reads + 1;
+                last[id] = f;
+            }
+            var ids = _order.Where(k => !_gone.Contains(k)).ToList();
+            return DialogFieldsCore.Diff(ids.Select(k => first[k]).ToList(), ids.Select(k => last[k]).ToList(), id => at.GetValueOrDefault(id)).Select(c => c with { Rebuilt = _rebuilt }).ToList();
         }
     }
 
@@ -280,8 +362,8 @@ public sealed class FieldTracker
 
     static List<DialogField> Unchanged(IEnumerable<DialogField> fields, IReadOnlyList<FieldChange> changes)
     {
-        var changed = changes.Select(c => c.Key).ToHashSet(StringComparer.Ordinal);
-        return fields.Where(f => f.Kind != TreeChecks.Kind && !changed.Contains(f.Key)).ToList();
+        var changed = changes.Select(DialogFieldsCore.IdentOf).ToHashSet(StringComparer.Ordinal);
+        return fields.Where(f => f.Kind != TreeChecks.Kind && !changed.Contains(DialogFieldsCore.IdentOf(f))).ToList();
     }
 
     /// <summary>Moves the baseline to the values seen last: <see cref="Changes"/> is empty until a value changes again. A dialog button that was
@@ -290,6 +372,9 @@ public sealed class FieldTracker
     public void Rebase()
     {
         lock (_gate)
+        {
             foreach (var k in _order) _first[k] = _last[k];
+            _changedAt.Clear();
+        }
     }
 }

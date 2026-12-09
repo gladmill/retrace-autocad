@@ -316,7 +316,7 @@ public static class StepWording
     public static string? ChangeText(RecordingDialogValue v, Func<string?, string> text, Func<string?, string> code, bool bold, bool showWas = true)
     {
         string Was(string before) => showWas && before.Length > 0 && !(v.Kind == Retrace.Core.ListSelection.Kind && Retrace.Core.ListSelection.IsNotRecorded(before)) ? $" (was {code(before)})" : "";
-        string B(string s) => Retrace.Core.ControlWords.Name(s, v.Kind, l => bold ? $"**{text(l)}**" : text(l));   // "#1012" (no name of its own) reads "the tree" / "the list"
+        string B(string s) => v.Words != null && s == v.Label ? (bold ? $"**{text(v.Words)}**" : text(v.Words)) : Retrace.Core.ControlWords.Name(s, v.Kind, l => bold ? $"**{text(l)}**" : text(l));   // "#1012" (no name of its own) reads "the tree" / "the list"
         switch (v.Kind)
         {
             case "check":

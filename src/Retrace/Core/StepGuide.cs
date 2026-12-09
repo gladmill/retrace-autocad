@@ -21,7 +21,7 @@ public static class GuideLive
 {
     /// <summary>The dialog at a press or at the close as fields: the changed ones with the value they have now, and the others (`state`).</summary>
     public static List<DialogField> Fields(IEnumerable<FieldChange> changes, IEnumerable<DialogField>? state) =>
-        changes.Select(c => new DialogField(c.Key, c.Label, c.Kind, c.After, c.Tab, c.Items)).Concat(state ?? Array.Empty<DialogField>()).Where(f => f.Kind != TreeChecks.Kind).ToList();
+        changes.Select(c => new DialogField(c.Key, c.Label, c.Kind, c.After, c.Tab, c.Items, c.Place)).Concat(state ?? Array.Empty<DialogField>()).Where(f => f.Kind != TreeChecks.Kind).ToList();
 
     /// <summary>The answer for one recorded value: <see cref="Known"/> false when the guide cannot tell (a tick of a tree item, a list view whose selection was not stored); <see cref="Found"/> false when no live field matches
     /// (the control is not there, or it sits on a tab page that is not showing); <see cref="Same"/> when the live value is the recorded one; <see cref="Shown"/> what the dialog shows.</summary>
@@ -35,6 +35,10 @@ public static class GuideLive
     {
         public readonly List<DialogField> Fields;
         public readonly List<LiveField> Live;
+        /// <summary>Do places decide strictly (the recording saw boxes of the dialog made or destroyed)? Otherwise a field keyed by count with no box at its place is matched by count, as the replay does.</summary>
+        public bool Strict { get; set; } = true;
+        /// <summary>The recorded fields of the part (values, selections and `state`): the layout the matcher confirms a scale and the count fallback against.</summary>
+        public IReadOnlyList<FieldChange>? Layout { get; set; }
         public View(List<DialogField> fields) { Fields = fields; Live = fields.Select(LiveField.Of).ToList(); }
     }
 
@@ -47,7 +51,7 @@ public static class GuideLive
     {
         var result = new Check[recorded.Count];
         if (recorded.Count == 0) return result;
-        var at = FillMatcher.Match(recorded, view.Live);
+        var at = FillMatcher.Match(recorded, view.Live, view.Strict, null, view.Layout);
         for (int i = 0; i < recorded.Count; i++)
         {
             var rec = recorded[i];
@@ -182,7 +186,7 @@ public sealed class StepGuide
         var rows = new List<(string Tab, string Phrase, GuideItem Item)>();
         foreach (var s in seg.Selections)
         {
-            var d = s.Kind == "list" && s.After.Length > 0 ? $"Select {s.After} in {s.Label}" : DialogFieldsCore.Describe(s);
+            var d = s.Kind == "list" && s.After.Length > 0 ? $"Select {s.After} in {s.Shown}" : DialogFieldsCore.Describe(s);
             if (d != null) rows.Add((FillMatcher.TabOfChange(s), Low(d), new GuideItem { Kind = "select", Change = s }));
         }
         foreach (var v in seg.Values)
@@ -207,7 +211,9 @@ public sealed class StepGuide
         var name = run.Title.Length == 0 ? "dialog" : $"dialog \"{run.Title}\"";
         if (run.NotInRecording) return $"{name} (not in the recording)";
         var n = Math.Max(1, run.Segs.Count);
-        return run.Segs.Count <= 1 ? name : $"{name}, part {Math.Min(run.Current + 1, n)} of {n}";
+        var head = run.Segs.Count <= 1 ? name : $"{name}, part {Math.Min(run.Current + 1, n)} of {n}";
+        // boxes the recording names by the noun alone: said once, here
+        return run.Segs.Any(g => g.Values.Any(FieldWords.NeedsNoPlaceNote)) ? $"{head} ({FieldWords.NoPlaceNote})" : head;
     }
 
     /// <summary>"Pressed Add" / "Double-clicked A › B in Tree": the line of a finished part.</summary>
@@ -287,6 +293,7 @@ public sealed class StepGuide
         // matched as the replay matches a segment: the WHOLE lists of the segment (also what is not worded, a dropped radio "off"), each group together, so the used-once rule agrees with the filler; only the items shown are returned
         var result = new List<(GuideItem, GuideLive.Check)>();
         var seg = run.Segs[part];
+        view.Strict = seg.Rebuilt; view.Layout = seg.Values.Concat(seg.Selections).Concat(seg.Others).ToList();
         foreach (var (kind, list) in new[] { ("select", seg.Selections), ("set", seg.Values) })
         {
             var all = list.ToList();
@@ -331,7 +338,7 @@ public sealed class StepGuide
         for (int i = 0; i < others.Count; i++)
         {
             var c = checks[i];
-            if (c.Known && c.Found && !c.Same) names.Add(others[i].Label.Length == 0 ? "(unnamed)" : others[i].Label);
+            if (c.Known && c.Found && !c.Same) names.Add(others[i].Shown.Length == 0 ? "(unnamed)" : others[i].Shown);
         }
         if (names.Count == 0) return null;
         var shown = string.Join(", ", names.Take(DialogState.MaxNamed).Select(n => "\"" + n + "\""));
@@ -441,7 +448,7 @@ public sealed class StepGuide
             foreach (var (it, c) in CheckPart(run, part, new GuideLive.View(fields)))
             {
                 if (!c.Known || c.Same) continue;
-                var differs = $"{it.Change!.Label} = {(c.Found ? c.Shown : "(not showing)")} (the recording: {GuideLive.ExpectedText(it.Change)})";
+                var differs = $"{it.Change!.Shown} = {(c.Found ? c.Shown : "(not showing)")} (the recording: {GuideLive.ExpectedText(it.Change)})";
                 _warnedAt.Add(WarnTitle(run) + differs);
                 AddWarning(run, part, $"{WarnTitle(run)}{seg.Button} was pressed with {differs}");
             }
@@ -540,7 +547,7 @@ public sealed class StepGuide
             foreach (var (it, c) in CheckPart(run, run.Current, new GuideLive.View(fields)))
             {
                 if (!c.Known || c.Same) continue;
-                var differs = $"{it.Change!.Label} = {(c.Found ? c.Shown : "(not showing)")} (the recording: {GuideLive.ExpectedText(it.Change)})";
+                var differs = $"{it.Change!.Shown} = {(c.Found ? c.Shown : "(not showing)")} (the recording: {GuideLive.ExpectedText(it.Change)})";
                 if (!_warnedAt.Contains(who + differs)) list.Add($"{who}{by} {differs}");   // the same difference was said at a press already
             }
         }

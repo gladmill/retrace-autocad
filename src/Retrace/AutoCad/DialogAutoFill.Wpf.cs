@@ -50,15 +50,15 @@ sealed partial class DialogAutoFiller
         for (int i = 0; i < values.Count; i++)
         {
             if (results[i].Status != FieldFillResult.NotFound) continue;
-            if (FillMatcher.IsNoOp(values[i])) { results[i] = FieldFillResult.Ok(values[i].Label, "nothing to choose"); continue; }
+            if (FillMatcher.IsNoOp(values[i])) { results[i] = FieldFillResult.Ok(values[i].Shown, "nothing to choose"); continue; }
             if (map[i] < 0)
             {
-                if (expired) results[i] = FieldFillResult.Fail(values[i].Label, "no matching control in the dialog" + (tabHint ??= WpfPresses.TabHint(WpfPresses.Union(_recordedParts, scan.ReadParts(statics: false).Unsupported))));
+                if (expired) results[i] = FieldFillResult.Fail(values[i].Shown, "no matching control in the dialog" + (tabHint ??= WpfPresses.TabHint(WpfPresses.Union(_recordedParts, scan.ReadParts(statics: false).Unsupported))));
                 continue;
             }
             // a value that did not go in is tried again until the controls timeout: a handler may still be filling the dialog
             var err = WpfPalette.Apply(scan.Elements[map[i]], scan.Fields[map[i]], values[i]);
-            results[i] = err == null ? FieldFillResult.Ok(values[i].Label) : expired ? FieldFillResult.Fail(values[i].Label, err) : FieldFillResult.Missing(values[i].Label, err);
+            results[i] = err == null ? FieldFillResult.Ok(values[i].Shown) : expired ? FieldFillResult.Fail(values[i].Shown, err) : FieldFillResult.Missing(values[i].Shown, err);
         }
         if (results.Any(r => r.Status == FieldFillResult.Failed) || results.All(r => r.Status != FieldFillResult.NotFound)) State = Phase.Verify;   // read back on the next tick, after the dialog handled its messages
     }
