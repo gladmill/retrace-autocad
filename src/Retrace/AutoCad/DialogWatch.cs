@@ -92,7 +92,7 @@ sealed partial class DialogWatch
     /// the one showing for a button outside the tabs (""/none in a dialog without tabs).</summary>
     public sealed record Click(int ForN, string Button, int Id, int Index, List<FieldChange> Changes, int Read, List<DialogStatic> Statics, string Tab = "",
         string Kind = DialogClickKinds.Click, string Tree = "", string Path = "", string TreeLabel = "", bool OnDown = false, Retrace.Core.MenuChoice? Menu = null,
-        IntPtr Dialog = default, ScreenRect? Rect = null, List<DialogField>? State = null);
+        IntPtr Dialog = default, ScreenRect? Rect = null, List<DialogField>? State = null, bool OnTab = false);
 
     /// <summary>A left click on an item of a tree, a list view or a list box of a tracked Win32 dialog (not a push button, not a double-click): <paramref name="Kind"/> tree | listview | list, the field's label, the item's text (a
     /// tree item's path) and its rectangle on the screen, read before the control reacted. Only its picture matters: the value it set is read as ever.</summary>
@@ -114,6 +114,9 @@ sealed partial class DialogWatch
     public volatile IntPtr Top;
 
     public bool Enabled { get; set; }
+
+    /// <summary>A toolbar button without text is named by asking the program for its tool tip (a message to the toolbar's owner): only while recording. A watch that only reads (the Step-mode guide) sets this false and never asks.</summary>
+    public bool ProbeTooltips { get; set; } = true;
 
     public void Clear() { _stack.Clear(); _notNested.Clear(); Top = IntPtr.Zero; Unhook(); WpfUntap(); }
 
@@ -567,7 +570,7 @@ sealed partial class DialogWatch
         var dbl = p.Kind == DialogClickKinds.DoubleClick;
         var click = new Click(e.ForN, p.Text, p.Id, dbl || basis == null || p.Menu != null ? 1 : DialogReader.ButtonIndex(basis, p.Button), snap.Changes, snap.Read, snap.Statics,
             p.Menu != null || p.Kind == DialogClickKinds.Toolbar ? (basis != null && basis.Tabs.Count > 0 ? basis.Showing : "") : dbl ? p.Tab : basis?.TabOf(p.Button) ?? "", p.Kind, p.TreeKey, p.Path, p.TreeLabel, onDown && !dbl, p.Menu,
-            e.Hwnd, p.Menu != null || dbl || !WantRects ? null : p.Kind == DialogClickKinds.Toolbar ? (ToolbarControl.ItemScreenRectInStrip(p.Button, (int)p.Item) is { } tb ? new ScreenRect(tb.L, tb.T, tb.R, tb.B) : null) : ClickRects.Window(p.Button), snap.State);
+            e.Hwnd, p.Menu != null || dbl || !WantRects ? null : p.Kind == DialogClickKinds.Toolbar ? (ToolbarControl.ItemScreenRectInStrip(p.Button, (int)p.Item) is { } tb ? new ScreenRect(tb.L, tb.T, tb.R, tb.B) : null) : ClickRects.Window(p.Button), snap.State, p.Menu == null && p.Kind == DialogClickKinds.Click && basis != null && basis.OnTabPage(p.Button));
         // a diagnostic for a custom control Retrace does not know: a button click that changed no field logs what the window holds, once
         if (snap.Changes.Count == 0 && !e.ClassesLogged && p.Menu == null && !dbl && Native.Exists(e.Hwnd))
         {
@@ -643,7 +646,7 @@ sealed partial class DialogWatch
         var b = buttons[at];
         e.Trail.Input();
         e.ClosedWith = null;
-        e.Press = new Pending(m.hwnd, ToolbarControl.Label(m.hwnd, b.Id), b.Id, false) { Kind = DialogClickKinds.Toolbar, Item = (IntPtr)idx, Down = PeekSnap(e, now), FieldFocusedAtDown = FieldFocused(e, m.hwnd) };
+        e.Press = new Pending(m.hwnd, ProbeTooltips ? ToolbarControl.Label(m.hwnd, b.Id) : ToolbarControl.LabelNoProbe(m.hwnd, b.Id), b.Id, false) { Kind = DialogClickKinds.Toolbar, Item = (IntPtr)idx, Down = PeekSnap(e, now), FieldFocusedAtDown = FieldFocused(e, m.hwnd) };
         return true;
     }
 

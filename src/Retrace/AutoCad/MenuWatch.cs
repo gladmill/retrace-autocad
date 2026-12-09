@@ -45,6 +45,12 @@ sealed class MenuWatch
     public Func<IntPtr> DialogTop { get; set; } = () => IntPtr.Zero;
     public bool Enabled { get; set; }
 
+    /// <summary>Do not listen to WPF menu items (<see cref="WpfMenus"/> has one static slot, the recorder's): for a second, reading-only watch (the Step-mode guide). Default off: the recorder is unchanged.</summary>
+    public bool NoWpf { get; set; }
+
+    /// <summary>Arm only for a right-click inside the tracked dialog (<see cref="DialogTop"/>), never in a palette (no palette is read or scanned): for the reading-only watch of the Step-mode guide. Default off.</summary>
+    public bool NoPalettes { get; set; }
+
     const uint WM_COMMAND = 0x0111, WM_MENUSELECT = 0x011F, WM_ENTERMENULOOP = 0x0211, WM_EXITMENULOOP = 0x0212, WM_KEYDOWN = 0x0100, WM_SYSKEYDOWN = 0x0104, WM_RBUTTONDOWN = 0x0204, WM_LBUTTONUP = 0x0202;
     const int WH_GETMESSAGE = 3, WH_CALLWNDPROC = 4;
     /// <summary>A right-click that opened no menu within this long is forgotten.</summary>
@@ -80,7 +86,7 @@ sealed class MenuWatch
         _getProc ??= OnGet;
         _getHook = SetWindowsHookEx(WH_GETMESSAGE, _getProc, IntPtr.Zero, GetCurrentThreadId());
         if (_getHook == IntPtr.Zero) Log.Error("menu hook", new InvalidOperationException("SetWindowsHookEx failed: " + Marshal.GetLastWin32Error()));
-        WpfMenus.Listen(this);
+        if (!NoWpf) WpfMenus.Listen(this);
     }
 
     public void Stop()
@@ -216,7 +222,7 @@ sealed class MenuWatch
     {
         var top = DialogTop();
         if (top != IntPtr.Zero && Native.IsInside(top, hwnd)) return (top, null);
-        if (PaletteWatch.Locate(hwnd) is { } s) return (s.Page, s);
+        if (!NoPalettes && PaletteWatch.Locate(hwnd) is { } s) return (s.Page, s);
         return (IntPtr.Zero, null);
     }
 

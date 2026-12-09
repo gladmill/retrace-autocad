@@ -42,6 +42,8 @@ namespace Retrace.Samples
         private readonly TextBox renameBox = new() { Name = "renameBox", AccessibleName = "Rename" };
         private readonly ComboBox modeBox = new() { Name = "modeBox", AccessibleName = "Mode", DropDownStyle = ComboBoxStyle.DropDownList };
         private readonly CheckBox lockBox = new() { Name = "lockBox", Text = "Lock list", AutoSize = true };
+        private readonly RadioButton unitsMetric = new() { Name = "unitsMetric", Text = "Metric", AutoSize = true, Checked = true };
+        private readonly RadioButton unitsImperial = new() { Name = "unitsImperial", Text = "Imperial", AutoSize = true };
         private readonly Label extraLabel = new() { Name = "extraLabel", Text = "Extras:", AutoSize = true };
         private readonly ListBox extraList = new() { Name = "extraList", AccessibleName = "Extras" };
         private readonly Button addButton = new() { Name = "addButton", Text = "&Add" };
@@ -74,6 +76,7 @@ namespace Retrace.Samples
             Controls.Add(new Label { Name = "renameLabel", Text = "Rename:", AutoSize = true, Location = new Point(16, 224) });
             renameBox.Location = new Point(70, 220); renameBox.Size = new Size(110, 23);
             lockBox.Location = new Point(196, 222);
+            unitsMetric.Location = new Point(196, 256); unitsImperial.Location = new Point(196, 280);   // a radio group (Units), for the Step-mode guide's radio line
             extraLabel.Location = new Point(16, 256);
             extraList.Location = new Point(70, 254); extraList.Size = new Size(110, 48);
             extraList.Items.AddRange(new object[] { "X1", "X2", "X3" });
@@ -81,7 +84,7 @@ namespace Retrace.Samples
             markButton.Location = new Point(97, 320); markButton.Size = new Size(75, 27);
             okButton.Location = new Point(208, 320); okButton.Size = new Size(75, 27);
             cancelButton.Location = new Point(289, 320); cancelButton.Size = new Size(75, 27);
-            Controls.AddRange(new Control[] { tree, list, noteBox, modeBox, renameBox, lockBox, extraLabel, extraList, addButton, markButton, okButton, cancelButton });
+            Controls.AddRange(new Control[] { tree, list, noteBox, modeBox, renameBox, lockBox, unitsMetric, unitsImperial, extraLabel, extraList, addButton, markButton, okButton, cancelButton });
 
             modeBox.SelectedIndex = RememberedMode;
             noteBox.Text = RememberedNote;
