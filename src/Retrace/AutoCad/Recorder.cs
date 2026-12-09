@@ -1025,7 +1025,7 @@ public sealed class Recorder
     });
 
     void EmitDialogValues(DialogWatch.Result r) =>
-        Emit("dialog_values", CurDoc(), ("for", r.ForN), ("title", r.Title), ("source", r.Source), ("parent", r.ParentN), ("fields", FieldsJson(r.Changes)), ("state", StateJson(r.State)), ("read", r.Read),
+        Emit("dialog_values", CurDoc(), ("for", r.ForN), ("title", r.Title), ("source", r.Source), ("parent", r.ParentN), ("fields", FieldsJson(r.Changes, r.State)), ("rebuilt", r.Changes.Any(c => c.Rebuilt) ? true : null), ("state", StateJson(r.State)), ("read", r.Read),
             ("closedWith", r.ClosedWith), ("button", r.ClosedBy), ("closeTab", r.CloseTab), ("statics", DialogStatics.ToJson(r.Statics)), ("truncated", r.Truncated), ("unsupported", WpfPresses.PartsToJson(r.Parts)));
 
     /// <summary>A dialog a button of another dialog opened (AutoCAD raised no <c>EnterModal</c> for it): its <c>modal_enter</c>, with the title it has, and its picture.
@@ -1040,14 +1040,20 @@ public sealed class Recorder
     }
 
     /// <summary>The <c>fields</c> of a dialog or palette event; <c>tab</c> only for a field on a tab (a dialog without tabs is written as before).</summary>
-    static List<Dictionary<string, object?>> FieldsJson(IEnumerable<FieldChange> changes) =>
-        changes.Select(c =>
+    static List<Dictionary<string, object?>> FieldsJson(IReadOnlyList<FieldChange> changes, IReadOnlyList<DialogField>? state = null)
+    {
+        // `order` is written for every change of an event that has a place anywhere (a change, or a field that did not change): decided here, not per read
+        bool anyPlace = changes.Any(c => c.Place != null) || (state?.Any(f => f.Place != null) ?? false);
+        return changes.Select(c =>
         {
             var d = new Dictionary<string, object?> { ["key"] = c.Key, ["label"] = c.Label, ["kind"] = c.Kind, ["before"] = c.Before, ["after"] = c.After };
             if (c.Tab.Length > 0) d["tab"] = c.Tab;
             if (c.Items != null) d["items"] = ListSelection.ToJson(c.Items);
+            FieldPlace.Write(d, c.Place);
+            if (anyPlace && c.Order > 0) d["order"] = c.Order;   // only in a dialog with fields no label or id tells apart: the order the person changed the fields in
             return d;
         }).ToList();
+    }
 
     /// <summary>The <c>state</c> of a dialog event: the fields that did not change, with their value (<see cref="DialogState"/>); none (the property is left out) when the dialog had no field read.</summary>
     static List<Dictionary<string, object?>>? StateJson(IReadOnlyList<DialogField>? state) => state is { Count: > 0 } && DialogState.ToJson(state) is { Count: > 0 } json ? json : null;
@@ -1090,7 +1096,7 @@ public sealed class Recorder
     }
 
     int EmitDialogButtonEvent(DialogWatch.Click c) =>
-        Emit("dialog_click", CurDoc(), ("for", c.ForN), ("button", c.Button), ("id", c.Id), ("index", c.Index), ("fields", FieldsJson(c.Changes)), ("state", StateJson(c.State)), ("read", c.Read),
+        Emit("dialog_click", CurDoc(), ("for", c.ForN), ("button", c.Button), ("id", c.Id), ("index", c.Index), ("fields", FieldsJson(c.Changes, c.State)), ("rebuilt", c.Changes.Any(x => x.Rebuilt) ? true : null), ("state", StateJson(c.State)), ("read", c.Read),
             ("tab", c.Tab.Length > 0 ? c.Tab : null), ("statics", DialogStatics.ToJson(c.Statics)),
             ("kind", c.Kind != DialogClickKinds.Click ? c.Kind : null), ("onDown", c.OnDown ? true : null), ("tree", c.Tree.Length > 0 ? c.Tree : null), ("path", c.Path.Length > 0 ? c.Path : null),
             ("treeLabel", c.TreeLabel.Length > 0 ? c.TreeLabel : null));

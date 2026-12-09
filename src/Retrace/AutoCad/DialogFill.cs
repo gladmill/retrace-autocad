@@ -272,7 +272,7 @@ static class DialogFill
     /// With <paramref name="hold"/> (a Tdoc run) it stops before the button: the outcome carries the press as <see cref="UiaOutcome.Click"/>.</summary>
     internal static UiaOutcome FillUia(IntPtr dialog, IReadOnlyList<FieldChange> values, bool ok, bool hold = false)
     {
-        var results = values.Select(v => FieldFillResult.Missing(v.Label)).ToList();
+        var results = values.Select(v => FieldFillResult.Missing(v.Shown)).ToList();
         try
         {
             var sw = Stopwatch.StartNew();
@@ -281,10 +281,10 @@ static class DialogFill
             for (int i = 0; i < values.Count; i++)
             {
                 if (map[i] < 0) continue;
-                if (sw.ElapsedMilliseconds > 2000) { results[i] = FieldFillResult.Fail(values[i].Label, "ran out of time (2 s)"); continue; }
-                if (FillMatcher.IsNoOp(values[i])) { results[i] = FieldFillResult.Ok(values[i].Label, "nothing to choose"); continue; }
+                if (sw.ElapsedMilliseconds > 2000) { results[i] = FieldFillResult.Fail(values[i].Shown, "ran out of time (2 s)"); continue; }
+                if (FillMatcher.IsNoOp(values[i])) { results[i] = FieldFillResult.Ok(values[i].Shown, "nothing to choose"); continue; }
                 var err = ApplyUia(scan.Elements[map[i]], scan.Fields[map[i]], values[i]);
-                results[i] = err == null ? FieldFillResult.Ok(values[i].Label) : FieldFillResult.Fail(values[i].Label, err);
+                results[i] = err == null ? FieldFillResult.Ok(values[i].Shown) : FieldFillResult.Fail(values[i].Shown, err);
             }
             if (values.Count > 0)
             {
@@ -323,9 +323,12 @@ static class DialogFill
     /// <summary>Marks the result failed when the live value is not the expected one.</summary>
     internal static FieldFillResult Verify(FieldChange c, string? current, FieldFillResult applied, string? shown = null)
     {
-        if (current == null) return FieldFillResult.Fail(c.Label, "the field is gone after setting it");
-        if (c.Kind == ListSelection.Kind && ListSelection.IsNotRecorded(current)) return FieldFillResult.Fail(c.Label, ListSelection.UnreadableNow);
-        return FillMatcher.Satisfied(c, current) ? applied : FieldFillResult.Fail(c.Label, $"value is \"{shown ?? current}\" after setting");
+        if (current == null) return FieldFillResult.Fail(c.Shown, "the field is gone after setting it");
+        if (c.Kind == ListSelection.Kind && ListSelection.IsNotRecorded(current)) return FieldFillResult.Fail(c.Shown, ListSelection.UnreadableNow);
+        if (FillMatcher.Satisfied(c, current)) return applied;
+        var failed = FieldFillResult.Fail(c.Shown, $"value is \"{shown ?? current}\" after setting");
+        if (c.Words != null) failed.Now = shown ?? current;   // a box named by its place: the person is told what it shows
+        return failed;
     }
 
     static string? ApplyUia(AutomationElement el, DialogField live, FieldChange c)

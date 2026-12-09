@@ -14,6 +14,8 @@ public sealed record DialogSegment(IReadOnlyList<FieldChange> Values, string? Bu
     /// <summary>A button of a toolbar: <see cref="ButtonId"/> is its command id. (The id of a push button is information only.)</summary>
     public bool IsToolbar => Button != null && Kind == DialogClickKinds.Toolbar;
     public int ButtonId { get; init; }
+    /// <summary>The recording saw a box of the dialog made or destroyed (<see cref="Step.Rebuilt"/>): places decide strictly for the fields keyed by count.</summary>
+    public bool Rebuilt { get; init; }
     /// <summary>The selections of the recording's `state` the replay puts back before the recorded <see cref="Values"/> are applied and again before the button is pressed (<see cref="DialogState.Selections"/>); not part of <see cref="Values"/>, so no count of values or pause message includes them.</summary>
     public IReadOnlyList<FieldChange> Selections { get; init; } = Array.Empty<FieldChange>();
     /// <summary>The recorded `state` entries the replay only compares with the dialog and names when they differ (<see cref="DialogState.Others"/>).</summary>
@@ -49,7 +51,7 @@ public static class DialogSegments
             bool menu = c.Menu != null, dbl = c.Kind == DialogClickKinds.DoubleClick;   // a context menu choice carries no state; a double-click selects its own item
             list.Add(new DialogSegment(c.Values, c.Button, c.Index, c.Nested, c.Tab, c.Kind, c.Tree, c.Path, c.TreeLabel, c.OnDown, c.Menu)
             {
-                ButtonId = c.Id,
+                ButtonId = c.Id, Rebuilt = dialog.Rebuilt,
                 Selections = menu ? Array.Empty<FieldChange>() : DialogState.Selections(c.FieldState, c.Values, dbl),
                 Others = menu ? Array.Empty<FieldChange>() : DialogState.Others(c.FieldState, c.Values, dbl),
                 Conflicts = menu ? Array.Empty<string>() : DialogState.Conflicts(c.FieldState, c.Values),
@@ -59,6 +61,7 @@ public static class DialogSegments
         var closing = closingValues && dialog.Values != null;
         list.Add(new DialogSegment(closing ? dialog.Values! : new List<FieldChange>(), null, 1, new List<Step>(), closingValues ? dialog.CloseTab ?? "" : "")
         {
+            Rebuilt = dialog.Rebuilt,
             Selections = closing ? DialogState.Selections(dialog.FieldState, dialog.Values) : Array.Empty<FieldChange>(),
             Others = closing ? DialogState.Others(dialog.FieldState, dialog.Values) : Array.Empty<FieldChange>(),
             Conflicts = closing ? DialogState.Conflicts(dialog.FieldState, dialog.Values) : Array.Empty<string>(),
@@ -141,7 +144,7 @@ public static class DialogSegments
         var close = closedWith == "cancel" ? "Cancel" : "OK";
         var sb = new StringBuilder($"A dialog opens: {t}. ");
         if (!string.IsNullOrWhiteSpace(note)) sb.Append(note!.Trim().TrimEnd('.')).Append(". ");
-        int total = 0, done = 0;
+        int total = 0, done = 0; bool noPlace = false;
         var left = new List<(string Tab, string Phrase)>();
         for (int i = 0; i < segments.Count; i++)
         {
@@ -152,7 +155,8 @@ public static class DialogSegments
                 total++;
                 if (p != null && j < p.Results.Count && p.Results[j].Status == FieldFillResult.Applied) { done++; continue; }
                 var d = DialogFieldsCore.Describe(seg.Values[j]);
-                if (d != null) left.Add((FillMatcher.TabOfChange(seg.Values[j]), char.ToLowerInvariant(d[0]) + d[1..]));
+                if (FieldWords.NeedsNoPlaceNote(seg.Values[j])) noPlace = true;
+                if (d != null) left.Add((FillMatcher.TabOfChange(seg.Values[j]), char.ToLowerInvariant(d[0]) + d[1..] + FillMatcher.ShowsNow(seg.Values[j], p != null && j < p.Results.Count ? p.Results[j] : null)));
             }
             if (seg.Button != null && p?.Pressed != true) left.Add((seg.Tab, seg.Phrase));
         }
@@ -162,6 +166,8 @@ public static class DialogSegments
         if (left.Count == 0) sb.Append(total == 0 ? $"Close it with {close}{see}." : $"Filled all {total} values; close it with {close}{see}.");
         else if (total == 0) sb.Append($"{char.ToUpperInvariant(phrases[0][0])}{string.Join(", ", phrases)[1..]} yourself{then}{see}.");
         else sb.Append($"Filled {done} of {total} values; {string.Join(", ", phrases)} yourself{then}{see}.");
+        if (noPlace) sb.Append(' ').Append(char.ToUpperInvariant(FieldWords.NoPlaceNote[0])).Append(FieldWords.NoPlaceNote[1..]).Append('.');
+        foreach (var h in progress.SelectMany(p => p.Results).Where(r => r.Status != FieldFillResult.Applied && r.Hint != null).Select(r => r.Hint!).Distinct()) sb.Append(' ').Append(h);
         return sb.ToString();
     }
 }

@@ -80,6 +80,8 @@ public sealed class Step
     public List<FieldChange>? Values;
     /// <summary>dialog: the fields that did not change, with their value when it was closed (`state` of its `dialog_values`); empty when none or the recording is from before.</summary>
     public List<FieldChange> FieldState = new();
+    /// <summary>dialog: the recorder saw a box of the dialog made or destroyed while it was open (`rebuilt` of a `dialog_values` or `dialog_click` of the dialog): places decide for the fields keyed by count (<see cref="FillMatcher.Match"/>).</summary>
+    public bool Rebuilt;
     /// <summary>dialog: how many fields the recorder could read.</summary>
     public int ValuesRead;
     /// <summary>dialog: "ok" / "cancel" as the recording closed it, "click" when its last click closed it (a Close button, the Yes of a message box); null = not recorded.</summary>
@@ -171,6 +173,9 @@ public static class Plan
         }
         return list;
     }
+
+    /// <summary>The additive `rebuilt` flag of a dialog event (a box of the dialog was made or destroyed while it was open).</summary>
+    public static bool RebuiltOf(JsonElement e) => e.TryGetProperty("rebuilt", out var v) && v.ValueKind == JsonValueKind.True;
 
     public static string? Str(JsonElement e, string key) => e.TryGetProperty(key, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
     public static bool? Bool(JsonElement e, string key) => e.TryGetProperty(key, out var v) && v.ValueKind is JsonValueKind.True or JsonValueKind.False ? v.GetBoolean() : null;
@@ -577,8 +582,10 @@ public static class Plan
                         ds.CloseTab = Str(e, "closeTab") is { Length: > 0 } closeTab ? closeTab : null;
                         if (e.TryGetProperty("unsupported", out var unsup)) ds.Unsupported = WpfPresses.PartsFromJson(unsup);
                         ds.ValuesRead = e.TryGetProperty("read", out var rv) && rv.ValueKind == JsonValueKind.Number && rv.TryGetInt32(out var ri) ? ri : 0;
-                        ds.Values = DialogNesting.FieldsOfEvent(e);
                         ds.FieldState = DialogState.OfEvent(e);
+                        ds.Values = FieldWords.Prepare(DialogNesting.FieldsOfEvent(e), ds.FieldState);
+                        ds.FieldState = FieldWords.ApplyToState(ds.FieldState, ds.Values);
+                        ds.Rebuilt |= RebuiltOf(e);
                         // a dialog that opened inside another one (`parent`) belongs to the click that opened it: not a step of its own
                         if (Num(e, "parent") is > 0 and var parentN && modalByN.TryGetValue(parentN, out var outer) && !ReferenceEquals(outer, ds) && outer.Clicks.Count > 0
                             && DialogNesting.Attach(outer.Clicks[^1].Nested, outer.Clicks[^1].T, ds, x => x.T, x => x.ClosedT))
@@ -598,11 +605,15 @@ public static class Plan
                     break;
                 case "dialog_click":
                     if (modalByN.TryGetValue(Num(e, "for"), out var clicked))
+                    {
+                        var clickValues = FieldWords.Prepare(DialogNesting.FieldsOfEvent(e), DialogState.OfEvent(e));
+                        clicked.Rebuilt |= RebuiltOf(e);
                         clicked.Clicks.Add(new DialogClick
                         {
                             Button = Str(e, "button") ?? "", Kind = DialogClickKinds.Of(Str(e, "kind")), OnDown = e.TryGetProperty("onDown", out var od) && od.ValueKind == JsonValueKind.True, Tree = Str(e, "tree") ?? "", Path = Str(e, "path") ?? "", TreeLabel = Str(e, "treeLabel") ?? "", Id = (int)Num(e, "id"), Index = Num(e, "index") is > 0 and var bi0 ? (int)bi0 : 1, T = t, Tab = Str(e, "tab") ?? "",
-                            Values = DialogNesting.FieldsOfEvent(e), FieldState = DialogState.OfEvent(e), Read = (int)Num(e, "read"),
+                            FieldState = FieldWords.ApplyToState(DialogState.OfEvent(e), clickValues), Values = clickValues, Read = (int)Num(e, "read"),
                         });
+                    }
                     break;
                 case "context_menu":
                 {
@@ -675,8 +686,9 @@ public static class Plan
                         palette.Values ??= new List<FieldChange>();
                         if (e.TryGetProperty("fields", out var pfa) && pfa.ValueKind == JsonValueKind.Array)
                             foreach (var f in pfa.EnumerateArray())
-                                palette.Values.Add(new FieldChange(Str(f, "key") ?? "", Str(f, "label") ?? "", Str(f, "kind") ?? "", Str(f, "before") ?? "", Str(f, "after") ?? "", Str(f, "tab") ?? "", ListSelection.ItemsFromJson(f)));
+                                palette.Values.Add(new FieldChange(Str(f, "key") ?? "", Str(f, "label") ?? "", Str(f, "kind") ?? "", Str(f, "before") ?? "", Str(f, "after") ?? "", Str(f, "tab") ?? "", ListSelection.ItemsFromJson(f), FieldPlace.FromJson(f), FieldPlace.OrderFromJson(f)));
                     }
+                    if (palette.Values is { Count: > 0 }) palette.Values = FieldWords.Apply(palette.Values, null);   // a box with no label of its own is named for a person (the noun, or its place)
                     var changes = palette.Values?.Count ?? 0;
                     palette.Title = $"Palette \"{name}\": " + (changes > 0 ? $"{changes} value(s)" : "") + (changes > 0 && palette.Button != null ? ", then " : "")
                                     + (palette.Button != null ? PaletteClickKinds.Phrase(palette.ClickKind, palette.Button, palette.ClickPath, palette.ClickTreeLabel, palette.ButtonIndex, palette.ButtonLegacyIndex, palette.Hit, x => x, x => x, capital: false) : changes == 0 ? "no changes" : "");

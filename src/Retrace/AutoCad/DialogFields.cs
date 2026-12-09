@@ -56,6 +56,8 @@ static partial class DialogReader
     {
         public List<DialogField> Fields = new();
         public List<List<IntPtr>> Handles = new();
+        /// <summary>Which windows the dialog had when this scan was made (<see cref="ControlSetKey"/>); 0 for a scan of a hidden window.</summary>
+        public long SetKey;
         public List<(IntPtr H, int Id, string Text)> Buttons = new();
         /// <summary>The fallback names (tool tip, accessible name, control name) of the buttons without text, read when asked and kept for this scan (<see cref="ButtonNaming"/>).</summary>
         internal readonly ButtonNaming.Cache Names = new();
@@ -88,6 +90,29 @@ static partial class DialogReader
         {
             var at = Buttons.FindIndex(b => b.H == button);
             return at >= 0 && at < ButtonTabs.Count ? ButtonTabs[at] : "";
+        }
+    }
+
+    /// <summary>A number for the set of visible windows of <paramref name="dialog"/>, in the order they are listed: it changes when a control is destroyed or made (a page that makes its boxes again), shown or hidden. Only
+    /// window handles are looked at, no message is sent: it is cheap enough to ask after every value that is set. 0 on a failure.</summary>
+    internal static long ControlSetKey(IntPtr dialog)
+    {
+        try
+        {
+            var hs = new List<IntPtr>();
+            EnumChildWindows(dialog, (h, _) => { if (IsWindowVisible(h)) hs.Add(h); return true; }, IntPtr.Zero);
+            return SetKeyOf(hs);
+        }
+        catch (Exception) { return 0; }
+    }
+
+    static long SetKeyOf(IEnumerable<IntPtr> handles)
+    {
+        unchecked
+        {
+            long k = 1469598103934665603L;
+            foreach (var h in handles) k = (k ^ h.ToInt64()) * 1099511628211L;
+            return k == 0 ? 1 : k;
         }
     }
 
@@ -130,6 +155,7 @@ static partial class DialogReader
                 if (CompositeAncestor(c, byHandle) is { } holder) { c.CompositeParent = holder; c.CompositeRead = ReadsComposite(holder); }
             }
 
+            if (!hiddenToo) scan.SetKey = SetKeyOf(ctls.Select(c => c.H));   // the same windows ControlSetKey lists
             var statics = new List<(Box Rect, string Text)>();
             foreach (var c in ctls)
                 if (c.Seg == "static") { var t = Text(c.H); if (t.Length > 0) statics.Add((c.Rect, t)); }
@@ -254,8 +280,28 @@ static partial class DialogReader
             var groups = new List<(Box Rect, string Text)>();
             foreach (var c in ctls)
                 if (c.Seg == "button" && (c.Style & 0xF) == 7) { var t = DialogFieldsCore.CleanLabel(Text(c.H)); if (t.Length > 0) groups.Add((c.Rect, t)); }
-            foreach (var (f, idx) in DialogFieldsCore.BuildMapped(DialogFieldsCore.Qualify(raw, rects, groups)))
+            // a control with no label and no id of its own is keyed by its count, which moves when the page makes boxes again: where it sits tells it apart (a dialog with none is read as before)
+            List<IntPtr>? pageOf = null;
+            if (raw.Any(r => FieldWords.IsFallbackLabel(r.Label)))
             {
+                var places = new PlaceReader(dialog, byHandle);
+                pageOf = new List<IntPtr>();
+                for (int i = 0; i < raw.Count; i++)
+                {
+                    if (places.Of(rawHandles[i]) is { } pl)
+                    {
+                        // the page's own place is a stable property of a box on any page that is not the window that is read (two child dialogs made from one template are two pages; a page that
+                        // exists only for one model must not change the identity of every other box): always recorded, not decided per read
+                        var place = pl.Page != IntPtr.Zero && pl.Page != dialog ? pl.Place with { HasAt = true, AX = pl.AX, AY = pl.AY } : pl.Place;
+                        raw[i] = raw[i] with { Place = place };
+                        pageOf.Add(pl.Page == IntPtr.Zero ? dialog : pl.Page);
+                    }
+                    else pageOf.Add(IntPtr.Zero);
+                }
+            }
+            foreach (var (f0, idx) in DialogFieldsCore.BuildMapped(DialogFieldsCore.Qualify(raw, rects, groups)))
+            {
+                var f = f0.Place != null ? f0 with { Window = rawHandles[idx[0]].ToInt64(), PageWindow = pageOf != null ? pageOf[idx[0]].ToInt64() : 0 } : f0;
                 scan.Fields.Add(f);
                 scan.Handles.Add(idx.Select(i => rawHandles[i]).ToList());
                 // a tree with check boxes: one field per item (TreeChecks), after the tree itself, keyed by the tree's key so that it is the same field in every read

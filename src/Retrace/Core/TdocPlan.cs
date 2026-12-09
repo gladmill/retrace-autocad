@@ -320,7 +320,12 @@ public static class TdocPlan
     static string? Plain(FieldChange c) => c.Kind == "tree" ? "the tree" : c.Kind is ListSelection.Kind or "list" ? "the list" : null;
 
     /// <summary>The field with its id label replaced by a plain name (<see cref="ControlName"/>), for the sentences.</summary>
-    static FieldChange Named(FieldChange c) => Plain(c) is { } plain && IdLabel.IsMatch((c.Label ?? "").Trim()) ? c with { Label = plain } : c;
+    static FieldChange Named(FieldChange c)
+    {
+        if (c.Place != null && c.Words != null) return c with { Label = c.Words };   // a recording with places: the box is named by where it is
+        if (c.Words != null) c = c with { Words = null };                             // a recording without places: the Tdoc text is what it always was
+        return Plain(c) is { } plain && IdLabel.IsMatch((c.Label ?? "").Trim()) ? c with { Label = plain } : c;
+    }
 
     static PaletteHit? HitNamed(PaletteHit? h) => h != null && h.ControlLabel.Length > 0 ? h with { ControlLabel = ControlName(h.ControlLabel, "the list") } : h;
 
@@ -330,7 +335,7 @@ public static class TdocPlan
     /// <summary>The legend line of a dialog or palette field: "Name: KitBlock", "Snap: on", "Metric" (a radio button), "Name: (empty)".</summary>
     public static string FieldCallout(FieldChange c)
     {
-        var label = DialogFieldsCore.CleanLabel(c.Label);
+        var label = c.Place != null && c.Words != null ? char.ToUpperInvariant(c.Words[0]) + c.Words[1..] : DialogFieldsCore.CleanLabel(c.Label);
         if (Plain(c) is { } plain && IdLabel.IsMatch(label)) label = char.ToUpperInvariant(plain[4]) + plain[5..];   // "Tree: Root > Child", not "#1012: Root > Child"
         string text;
         switch (c.Kind)

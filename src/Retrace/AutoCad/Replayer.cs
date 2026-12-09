@@ -969,7 +969,7 @@ sealed class Replayer
                         _win.Show($"Step {_i + 1}/{_steps.Count}: filling the dialog", what, false);
                         return;
                     }
-                    Log.Info($"autofill gave up on \"{step.DialogTitle}\": {_fill.Note ?? string.Join("; ", _fill.Results.Where(r => r.Status != FieldFillResult.Applied).Select(r => r.Label + " " + r.Status + (r.Message != null ? " (" + r.Message + ")" : "")))}");
+                    Log.Info($"autofill gave up on \"{step.DialogTitle}\": {_fill.Note ?? _fill.FailureText()}");
                     _tdoc?.EnsureShown();
                 }
                 if (_suite != null)

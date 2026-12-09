@@ -39,6 +39,22 @@ namespace Retrace.Samples
         [CommandMethod("DRAWMFCDIALOG")]
         public void DrawDialog() => Run("RetraceMfcDialog");
 
+        /// <summary>A native dialog whose fields have no label window and share one control id, on a tab page that makes its boxes again when a combo changes (<c>PlacedDialog.cpp</c>).</summary>
+        [CommandMethod("DRAWMFCPLACED")]
+        public void DrawPlaced() => Run("RetracePlacedDialog");
+
+        /// <summary>The same dialog with its boxes and pages placed in pixels scaled by the font size (read from <c>C:\temp\retrace-placed-pt.txt</c>, 9 when there is none), the way a host that lays out in code does.</summary>
+        [CommandMethod("DRAWMFCPLACEDPX")]
+        public void DrawPlacedScaled() => Run("RetracePlacedDialogScaled");
+
+        /// <summary>A dialog with a button that opens the placed dialog: the placed dialog is then a nested dialog (<c>PlacedDialog.cpp</c>).</summary>
+        [CommandMethod("DRAWMFCNEST")]
+        public void DrawNested() => Run("RetracePlacedLauncher");
+
+        /// <summary>A resizable dialog with unlabelled boxes, some anchored left and top and some to the bottom and the right (<c>PlacedDialog.cpp</c>); its size comes from <c>C:\temp\retrace-resize.txt</c> (extra width and height in dialog units).</summary>
+        [CommandMethod("DRAWMFCRESIZE")]
+        public void DrawResizable() => Run("RetraceResizableDialog");
+
         static void Run(string export)
         {
             var doc = Application.DocumentManager.MdiActiveDocument;
