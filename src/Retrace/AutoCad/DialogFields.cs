@@ -67,12 +67,21 @@ static partial class DialogReader
         public List<IntPtr> TabHandles = new();
         public string Showing = "";
         public List<string> ButtonTabs = new();
+        /// <summary>Parallel to <see cref="Buttons"/> (like <see cref="ButtonTabs"/>): the button really sits on a tab page (false: outside the tabs, its tab is only the one showing).</summary>
+        public List<bool> ButtonOnTab = new();
         /// <summary>The labels of the trees whose check boxes were cut at <see cref="TreeChecks.MaxItems"/> items.</summary>
         public List<string> Truncated = new();
         /// <summary>The toolbars (<c>ToolbarWindow32</c>) of this thread in the window: their buttons are clickable (<see cref="ToolbarControl"/>), not fields.</summary>
         public List<IntPtr> Toolbars = new();
         /// <summary>Parts the scan saw that no Win32 message reads (an MFC Feature Pack tab control, property grid or toolbar, by window class: <see cref="NativeParts.Classify"/>): named in the dialog's `unsupported`.</summary>
         public List<WpfPresses.Unsupported> Unsupported = new();
+
+        /// <summary>Does <paramref name="button"/> sit on a tab page (not just outside the tabs)?</summary>
+        public bool OnTabPage(IntPtr button)
+        {
+            var at = Buttons.FindIndex(b => b.H == button);
+            return at >= 0 && at < ButtonOnTab.Count && ButtonOnTab[at];
+        }
 
         /// <summary>The tab of <paramref name="button"/> (one of <see cref="Buttons"/>): "" when the window has no tabs or the button is not in the scan.</summary>
         public string TabOf(IntPtr button)
@@ -267,7 +276,7 @@ static partial class DialogReader
                 if (c.Seg == "button" && ((c.Style & 0xF) is 0 or 1 or 0xB) && (disabledToo || (c.Style & WS_DISABLED) == 0) && WinFormsControls.KindOf(c.H) is null or "button")
                 {
                     scan.Buttons.Add((c.H, c.Id, Text(c.H)));
-                    if (tabScan != null) scan.ButtonTabs.Add(tabScan.PathOf(c.H) is { Length: > 0 } onTab ? onTab : scan.Showing);   // a button outside the tabs (Apply) is pressed with the tab showing
+                    if (tabScan != null) { var own = tabScan.PathOf(c.H); scan.ButtonTabs.Add(own is { Length: > 0 } onTab ? onTab : scan.Showing); scan.ButtonOnTab.Add(own is { Length: > 0 }); }   // a button outside the tabs (Apply) is pressed with the tab showing
                 }
             return scan;
         }

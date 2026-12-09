@@ -217,6 +217,9 @@ static class ToolbarControl
         return ToolbarLabel.Choose(own, own.Trim().Length > 0 ? null : Tooltip(tb, id), id);
     }
 
+    /// <summary>The name of a button without asking the program for its tool tip (no message goes to the toolbar's owner): its text, else the id (<see cref="ToolbarLabel.Choose"/>). For a reader that only looks (the Step-mode guide).</summary>
+    public static string LabelNoProbe(IntPtr tb, int id) => ToolbarLabel.Choose(TextOf(tb, id), null, id);
+
     /// <summary>A button's own text and its tooltip (asked only when it has no text), both "" when none; for a recording only.</summary>
     public static (string Text, string Tip) NamesOf(IntPtr tb, int id, bool ask = true, bool fresh = false)
     {

@@ -18,6 +18,9 @@ sealed class ReplayWindow : Window
     readonly Button _next = new() { Content = "Next step", Padding = new Thickness(14, 4, 14, 4), Margin = new Thickness(0, 0, 8, 0) };
     readonly Button _stop = new() { Content = "Stop", Padding = new Thickness(14, 4, 14, 4) };
 
+    readonly TextBlock _listBody = new() { TextWrapping = TextWrapping.Wrap };
+    readonly ScrollViewer _list = new() { MaxHeight = 360, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, Visibility = Visibility.Collapsed, Margin = new Thickness(0, 6, 0, 8) };
+
     public event Action? NextClicked;
     public event Action? StopClicked;
 
@@ -30,10 +33,13 @@ sealed class ReplayWindow : Window
         ShowInTaskbar = false;
         ResizeMode = ResizeMode.NoResize;
         ShowActivated = false;   // AutoCAD keeps the focus: the steps type into it
+        _list.Content = _listBody;
         WindowPlacement.Progress(this);   // lower right corner of AutoCAD's monitor work area, topmost, owned by AutoCAD, not activated
         var panel = new StackPanel { Margin = new Thickness(12) };
         panel.Children.Add(_head);
         panel.Children.Add(_body);
+        // a long checklist (RETRACESTEP at a dialog, ShowChecklist only): one item per line, the window grows up to a maximum and then scrolls; every other text lays out as it always did
+        panel.Children.Add(_list);
         var row = new StackPanel { Orientation = Orientation.Horizontal };
         _next.Click += (_, _) => NextClicked?.Invoke();
         _stop.Click += (_, _) => StopClicked?.Invoke();
@@ -88,6 +94,30 @@ sealed class ReplayWindow : Window
     {
         _head.Text = Prefix.Length > 0 ? Prefix + ": " + head : head;
         _body.Text = body;
+        _body.Visibility = Visibility.Visible;
+        _list.Visibility = Visibility.Collapsed;
         _next.IsEnabled = nextEnabled;
+    }
+
+    /// <summary>RETRACESTEP at a dialog: the checklist, one item per line, in a scroll area of at most 360 px (a WinForms dialog open disables this window's scroll bar, so the view is put at <paramref name="currentLine"/>, the first line
+    /// of the current part, once laid out). Next is off: the person does the dialog.</summary>
+    public void ShowChecklist(string head, string text, int currentLine)
+    {
+        _head.Text = Prefix.Length > 0 ? Prefix + ": " + head : head;
+        _listBody.Text = text;
+        _body.Visibility = Visibility.Collapsed;
+        _list.Visibility = Visibility.Visible;
+        _next.IsEnabled = false;
+        var total = Math.Max(1, text.Split('\n').Length);
+        Dispatcher.BeginInvoke(new Action(() =>
+        {
+            try
+            {
+                _list.UpdateLayout();
+                // the first line of the current part at the top (a line is about extent / lines high)
+                _list.ScrollToVerticalOffset(_list.ExtentHeight * currentLine / total);
+            }
+            catch (Exception ex) { Log.Error("replay window scroll", ex); }
+        }), System.Windows.Threading.DispatcherPriority.Loaded);
     }
 }

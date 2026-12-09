@@ -1,6 +1,6 @@
 # First run in AutoCAD 2024: checklist
 
-The AutoCAD 2024 build (R24.3, .NET Framework 4.8) is built and tested without AutoCAD by us. A user has run the 0.6.17 build in an AutoCAD 2024 vertical product and reported that it loads from the new folder layout, that the record-start tab switch and the centred windows work there, and that the Excel links are gone (no detailed results); nothing new in 0.6.19 to 0.6.23 (the evidence pictures, the document wording, the late palette box, the removal of the word "recorded" from the documents, the `sdi` fields of the recording header and the result file, the typing after an SDI switch, the start of a test over COM under SDI, the setting `sdiDiscardChanges`, the dialog state) has been run there.
+The AutoCAD 2024 build (R24.3, .NET Framework 4.8) is built and tested without AutoCAD by us. A user has run the 0.6.17 build in an AutoCAD 2024 vertical product and reported that it loads from the new folder layout, that the record-start tab switch and the centred windows work there, and that the Excel links are gone (no detailed results); nothing new in 0.6.19 to 0.6.24 (the evidence pictures, the document wording, the late palette box, the removal of the word "recorded" from the documents, the `sdi` fields of the recording header and the result file, the typing after an SDI switch, the start of a test over COM under SDI, the setting `sdiDiscardChanges`, the dialog state, the live checklist of Step mode at a dialog) has been run there.
 Whoever has AutoCAD 2024 can settle that in about half an hour with the steps below. Write down what differs; "it worked" is a result too.
 Close AutoCAD before each install step; use a test drawing and generic names only.
 
@@ -56,6 +56,10 @@ c. Open a palette set that has Auto-hide on from a Quick Access Toolbar or ribbo
 ## 5b. Discarding unsaved changes under SDI (setting `sdiDiscardChanges`)
 
 20. Only with `SDI` = 1 (set it, restart AutoCAD). Open a drawing, draw a line (do not save), set `sdiDiscardChanges` on in `RETRACESETTINGS`, run `RETRACERUN` on any test. Expected: the command line says `SDI: the unsaved changes in <name>.dwg were discarded (setting "sdiDiscardChanges" is on)`, no "Save changes?" question, the test starts, the first drawing's file on disk is unchanged. If it stops instead, the message names the reason (for example that `acdb24.dll` has no `acdbSetDbmod` export): send it. With the setting off the same test must stop and name the setting. The 2024 build calls `acdb24.dll`; this has not been run in AutoCAD 2024.
+
+## 5c. Step mode at a dialog (`RETRACESTEP`)
+
+21. Record a test that opens a dialog with a few buttons or tabs (for example `UNITS`: change a value, press OK). Run `RETRACESTEP`, pick the test and press Next until the step before the dialog: the replay window says that a dialog follows. Press Next: the replay runs the command and the dialog opens. Do the dialog by hand. Expected: the window lists the parts of the recording with a `→` on each line still to do and a `✓` once the dialog has it; change the value and press the buttons in the recorded order and the list moves on; a wrong press is said under the current part; when the dialog closes the step is done with no second Next. The list reads the dialog with the same readers the recorder uses; this has not been run in AutoCAD 2024. Send what the window said if it differs.
 
 ## 6. Report
 

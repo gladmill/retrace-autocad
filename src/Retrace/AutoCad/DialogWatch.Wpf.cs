@@ -36,9 +36,24 @@ sealed partial class DialogWatch
         if (_tapped != null && !_stack.Items.Any(x => x.Wpf == true)) WpfUntap();
     }
 
+    /// <summary>A watch that only reads (the Step replay's guide) never takes the WPF input tap from another watch that is listening (the recorder's): the tap is one static slot. Off for the recorder: nothing changes there.</summary>
+    public bool YieldWpfTap { get; set; }
+
+    /// <summary>This watch holds the WPF input tap now: it sees the presses of a WPF dialog.</summary>
+    public bool WpfTapped => _tapped != null && ReferenceEquals(_listening, this);
+
+    /// <summary>For a watch that yields the WPF tap (the guide): taps when nobody listens and a WPF dialog is tracked, and takes the slot back when a recording took it and let it go. No-op for the recorder's watch.</summary>
+    public void RefreshWpfTap()
+    {
+        if (!YieldWpfTap) return;
+        if (_tapped != null) { if (_listening == null) _listening = this; return; }
+        if (_listening == null && _stack.Items.Any(x => x.Wpf == true)) WpfTap();
+    }
+
     void WpfTap()
     {
         if (_tapped != null) return;
+        if (YieldWpfTap && _listening != null) return;
         if (!_classHandlerRegistered)
         {
             _classHandlerRegistered = true;

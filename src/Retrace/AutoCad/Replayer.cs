@@ -94,6 +94,9 @@ sealed class Replayer
     DateTime _doneAt = DateTime.MinValue;
     readonly bool _autoFillOn;      // setting autoFillDialogs, read once at the start (interactive only)
     DialogAutoFiller? _fill;        // fills the current dialog; null = not tried / not applicable
+    StepDialogGuide? _stepGuide;    // RETRACESTEP: the live checklist of the recorded dialog that is open (reads only); null = none open
+    string _guideShown = "";        // what the window shows for it now (the window is redrawn only when this changes)
+    IntPtr _guideFailedFor;         // the dialog window a guide could not be started for: not tried again while it is open
     bool _fillTried, _fillAnnounced;
     // A script-chain click (Step.ChainClick) whose script asked for input a person gave while recording: each dialog of the chain is filled in turn, and where that input was given the replay
     // types it (ChainDelivery): in order, each answer when the command waits at a prompt of the same kind and message (PromptWatch, fed by the editor's Prompting / Prompted events).
@@ -174,6 +177,7 @@ sealed class Replayer
                     break;
             }
         }
+        else if (_stepGuide != null && step != null) note = $"at dialog {(string.IsNullOrWhiteSpace(step.DialogTitle) ? "(untitled)" : step.DialogTitle!.Trim())} (checklist shown)";   // Step mode: the person does the dialog; Next is off
         else if (_mode == ReplayMode.Step && _shown && !_userNext) note = "waiting for Next";
         else if (_modalDepth > 0) note = "a dialog is open";
         return new ReplayProgress(_testName, cur, n, text, note, person);
@@ -565,6 +569,7 @@ sealed class Replayer
         CursorBack();
         _timer.Stop();
         _rz.Clear();
+        _stepGuide?.Stop(); _stepGuide = null;   // its message hook goes away
         if (completed && !errored) BasicCheck();   // the end of the test: the drawing is counted before anything is put back or closed
         if (!_userStopped && !needsPerson) Log.Safe("Replay post-test zoom", PostTestZoom);   // a no-op when it already ran; any verdict, if the drawing is quiet
         Log.Safe("Replay restore view", () => HandOffView(cancel: _userStopped || errored));
@@ -803,6 +808,8 @@ sealed class Replayer
         // the answers a person gave between the click and the chain's first dialog are the click's: typed as the script asks, whether a dialog step follows or not
         if ((_clickDelivery != null || _clickDeliveryPausing || _clickUnsafe != null) && !dialogWindowOpen && TickClickDelivery()) return;
         if (_dialog.Active) { TickDialog(); return; }
+        if (_stepGuide != null) { TickStepGuide(); return; }   // RETRACESTEP: a recorded dialog is open (or has just closed): its checklist
+        if (dialogWindowOpen && _mode == ReplayMode.Step && StartStepGuide()) { TickStepGuide(); return; }
         if (dialogWindowOpen)
         {
             if (_mode == ReplayMode.Auto && Unattended)
@@ -821,7 +828,7 @@ sealed class Replayer
                     return;
                 }
             }
-            _win.Show($"Step {_i}/{_steps.Count}: dialog open", "Fill in the dialog (the replay continues after it closes).", false);
+            _win.Show($"Step {_i}/{_steps.Count}: dialog open", "Fill in the dialog (the replay continues after it closes)." + (_mode == ReplayMode.Step && _i < _steps.Count && _steps[_i].Kind == "dialog" ? "\n" + StepGuide.Expected(_steps[_i]) : ""), false);
             return;
         }
         _modalSince = DateTime.MinValue;
@@ -849,7 +856,7 @@ sealed class Replayer
         if (!_shown)
         {
             _shown = true; _stepShownAt = DateTime.Now; _modalsAtStepStart = _modalsSeen; _modalsCountedAtStepStart = _modal.Counted; _userNext = false;
-            _win.Show($"Step {_i + 1}/{_steps.Count}", Describe(s), _mode == ReplayMode.Step);
+            _win.Show($"Step {_i + 1}/{_steps.Count}", Describe(s) + DialogFollows(s), _mode == ReplayMode.Step);
             Say($"\n[replay {_i + 1}/{_steps.Count}] {s.Title}\n");
         }
         if (_mode == ReplayMode.Step && !_userNext) return;
@@ -1343,6 +1350,48 @@ sealed class Replayer
         _paletteForPerson = false;
         _paletteSince = DateTime.MinValue; _paletteRetryAt = DateTime.MinValue; _paletteFill = new();
         _notBefore = DateTime.Now.AddMilliseconds(800);   // a clicked button runs from the palette's own loop, after this tick
+    }
+
+    /// <summary>RETRACESTEP: the step whose command opens a recorded dialog says that a dialog follows and what is to do there ("" for any other step and any other mode).</summary>
+    string DialogFollows(Step s) =>
+        _mode == ReplayMode.Step && s.Kind != "dialog" && _i + 1 < _steps.Count && _steps[_i + 1].Kind == "dialog" ? "\n" + StepGuide.Preview(_steps[_i + 1]) : "";
+
+    /// <summary>RETRACESTEP: the next recorded step is a dialog and it is the one open in front now (<see cref="DialogChain.IsNext"/>): start its checklist. False: today's text stays (no dialog, or another one).</summary>
+    bool StartStepGuide()
+    {
+        if (_i >= _steps.Count || _steps[_i].Kind != "dialog") return false;
+        var open = Native.ForegroundOfThisProcess();
+        if (open == IntPtr.Zero || open == AcApp.MainWindow.Handle || open == _win.Handle || open == _guideFailedFor || !DialogChain.IsNext(_modalDepth, _steps[_i], Native.TitleOf(open))) return false;
+        _stepGuide = StepDialogGuide.Start(_steps[_i], open, AcApp.MainWindow.Handle);
+        _guideShown = "";
+        if (_stepGuide == null) { _guideFailedFor = open; Log.Info($"replay: step {_i + 1}: no checklist for the dialog \"{Native.TitleOf(open)}\" (it could not be followed); the plain text stays"); return false; }
+        Log.Info($"replay: step {_i + 1}: following the dialog \"{Native.TitleOf(open)}\" with a checklist (reading only)");
+        _shown = true; _userNext = false;
+        return true;
+    }
+
+    /// <summary>RETRACESTEP: one look at the open recorded dialog: the window shows its checklist (redrawn when it changes), the command line and the log get the news once. When it has closed the dialog step is done:
+    /// the replay goes on with the step after it, with no second Next; the result line says a person did it and carries the warnings.</summary>
+    void TickStepGuide()
+    {
+        var g = _stepGuide!;
+        g.Tick(_modalDepth > 0, !string.IsNullOrEmpty(_doc.CommandInProgress));
+        var step = _steps[Math.Min(_i, _steps.Count - 1)];
+        foreach (var line in g.TakeNews()) { Say("\n" + line + "\n"); Log.Info("replay: dialog guide: " + line.Replace("\n", " | ")); }
+        if (!g.Closed)
+        {
+            var head = $"Step {_i + 1}/{_steps.Count}: {g.Head}";
+            var text = g.Text;
+            if (head + "\n" + text != _guideShown) { _guideShown = head + "\n" + text; _win.ShowChecklist(head, text, g.CurrentLine); }
+            return;
+        }
+        var end = g.End!;
+        _stepGuide = null;
+        _result.Steps.Add(new StepResult { Index = _i + 1, Kind = "dialog", Title = step.Title, Status = "ok", WaitedForPerson = true, Message = end.Message });
+        Log.Info($"replay: step {_i + 1}: the dialog closed{(end.Message != null ? ": " + end.Message : "")}");
+        _i++;
+        _shown = false; _userNext = false; _guideShown = "";
+        _notBefore = DateTime.Now.AddMilliseconds(400);
     }
 
     static string Describe(Step s)
