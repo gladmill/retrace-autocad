@@ -119,6 +119,9 @@ public sealed class Recorder
     string? _lastTabId;
 
     public bool IsRecording => _w != null;
+
+    /// <summary>How many recordings have been started in this session (a plain counter, bumped in <see cref="Start"/>): a start that replaces a running recording keeps <see cref="IsRecording"/> true, and this tells it from one recording.</summary>
+    public int StartCount { get; private set; }
     /// <summary>About the steps a replay will show, recorded since this recording started: ribbon clicks and tab switches, commands at the top level, LISP calls, checkpoints,
     /// palette steps, clicks in native palettes and drawings opened outside a command; not a drawing's start-up LISP, nor a command nested in another
     /// (<see cref="StatusBoard.CountsAsStep"/>, <see cref="StepTally"/>). Dialogs are not counted. For the status board ("Rec 12").</summary>
@@ -136,6 +139,7 @@ public sealed class Recorder
     public string Start(string? name)
     {
         if (_w != null) Stop();
+        StartCount++;
         var header = new Dictionary<string, object?>
         {
             ["autocad"] = Try(() => AcApp.Version.ToString()),
@@ -590,6 +594,7 @@ public sealed class Recorder
         {
             var item = e.Item;
             if (item == null) return;
+            if (OwnCommands.IsOwnCommand(item.Id)) return;   // Retrace's own buttons (also the Quick Access ones) are no part of the test; no map lookup, no ribbon walk for a click on them
             // only a text macro is a macro: buttons that run code (the Samples tab) carry an object here, whose ToString is its type name
             var macro = (item as RibbonCommandItem)?.CommandParameter as string;
             // the event args carry Tab/Panel directly; the id map is the fallback (and gives the path inside the panel)
@@ -1423,6 +1428,15 @@ public sealed class Recorder
         _claimedTick = _inputTick;
         _claimedBy = _lastInputMouse ? "mouse" : "keys";
         return true;
+    }
+
+    /// <summary>The newest click or key answers no prompt: a click on one of Retrace's own Quick Access buttons is not the person's answer to the command that waits (the checkpoint it takes makes AutoCAD raise the prompt again within the
+    /// 500 ms of <see cref="ClaimInput"/>, which would write that routine result as a pick by mouse at the toolbar's place). Same idiom as the start of a command. Only the newest input is disowned: a later one has its own tick.
+    /// Does nothing when not recording; never throws.</summary>
+    public void DisownInput()
+    {
+        try { if (_w != null) _claimedTick = _inputTick; }
+        catch (Exception ex) { Log.Error("disown input", ex); }
     }
 
     void Pre(string kind, PromptOptions? o)

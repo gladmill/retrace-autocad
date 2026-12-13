@@ -570,6 +570,9 @@ public sealed partial class Commands
                 var sd = Ask.Keywords(ed, new PromptKeywordOptions($"\nUnder SDI, throw away the unsaved changes of the open drawing when a test starts (sdiDiscardChanges; unsaved work is lost) [Yes/No] <{(s.SdiDiscardChanges ? "Yes" : "No")}>: ", "Yes No") { AllowNone = true });
                 if (sd.Status == PromptStatus.Cancel) return;
                 n.SdiDiscardChanges = sd.Status == PromptStatus.OK ? sd.StringResult == "Yes" : s.SdiDiscardChanges;
+                var ht = Ask.Keywords(ed, new PromptKeywordOptions($"\nHide the Retrace tab while a recording runs (hideTabWhileRecording) [Yes/No] <{(s.HideTabWhileRecording ? "Yes" : "No")}>: ", "Yes No") { AllowNone = true });
+                if (ht.Status == PromptStatus.Cancel) return;
+                n.HideTabWhileRecording = ht.Status == PromptStatus.OK ? ht.StringResult == "Yes" : s.HideTabWhileRecording;
                 SaveAndReport(ed, n);
                 return;
             }
@@ -622,6 +625,7 @@ public sealed partial class Commands
                $"  Excel export     : {(s.ExportXlsx ? "on" : "off")} (steps.xlsx next to steps.md)\n" +
                $"  Ribbon tab       : {RibbonTabPosition.Normalize(s.RibbonTabPosition)} (afterHome, first, last, after:<tab id or title>)\n" +
                $"  Record start tab : {Retrace.Core.RecordStartTab.Normalize(s.RecordStartTab)} (home, last, stay: the ribbon tab shown once a recording has started from the Retrace tab)\n" +
+               $"  Hide tab (rec)   : {(s.HideTabWhileRecording ? "on (the Retrace tab is hidden while a recording runs and shown again when it stops)" : "off")}\n" +
                $"  Capture ribbon   : {(s.CaptureRibbon ? "on (Build Docs captures every ribbon tab first: pictures, not wireframes)" : "off (the last captures, else wireframes)")}\n" +
                $"  All workspaces   : {(s.CaptureAllWorkspaces ? "on (the capture also visits the other workspaces; unsaved workspace changes are lost)" : "off")}\n" +
                $"  Loaded CUIX      : {(s.LoadedCustomization ? "documented too (the main .cuix, partials, enterprise file AutoCAD has loaded)" : "not documented")}\n" +
@@ -880,6 +884,22 @@ public sealed partial class Commands
         }
         catch (Exception ex) { Log.Error("script viewer", ex); }
         OpenPath(md, Path.GetDirectoryName(md)!);
+    }
+
+    /// <summary>-RETRACETAB: asks Show / Hide / Toggle on the command line (the form for scripts and automation: never a window) and prints what the tab is now.</summary>
+    public void TabCommandLine()
+    {
+        var ed = Ed; if (ed == null) return;
+        try
+        {
+            var k = new PromptKeywordOptions("\nRetrace tab [Show/Hide/Toggle] <Toggle>: ", "Show Hide Toggle") { AllowNone = true };
+            k.Keywords.Default = "Toggle";
+            var r = ed.GetKeywords(k);
+            if (r.Status != PromptStatus.OK && r.Status != PromptStatus.None) return;
+            var how = QatRules.Keyword(r.Status == PromptStatus.OK ? r.StringResult : "") ?? "Toggle";
+            Print(RibbonInstaller.SetTab(how, "-RETRACETAB " + how));
+        }
+        catch (Exception ex) { Log.Error("-RETRACETAB", ex); ed.WriteMessage($"\n-RETRACETAB failed: {ex.Message}\n"); }
     }
 
     /// <summary>RETRACEFOLDER [Root/Tests/Captures/Docs]: opens one of Retrace's folders in Explorer (asks when the keyword was not typed).</summary>

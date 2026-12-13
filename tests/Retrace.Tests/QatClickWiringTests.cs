@@ -1,0 +1,40 @@
+using System.Text.RegularExpressions;
+
+namespace Retrace.Tests;
+
+/// <summary>A click on one of Retrace's own Quick Access buttons answers no prompt of a running command. The recorder cannot run here (AutoCad/ is not part of this assembly), so this reads the source: both button handlers
+/// and the Idle that takes the checkpoint must disown the newest input, and the method must do nothing when no recording runs.</summary>
+public class QatClickWiringTests
+{
+    static string Source(string file) => File.ReadAllText(Path.Combine(LayerRulesTests.SourceRoot(), "AutoCad", file));
+
+    static string Body(string text, string anchor)
+    {
+        var i = text.IndexOf(anchor, StringComparison.Ordinal);
+        Assert.True(i >= 0, anchor + " not found");
+        return text.Substring(i, Math.Min(600, text.Length - i));
+    }
+
+    [Fact]
+    public void Both_own_buttons_disown_the_click_before_doing_their_work()
+    {
+        var h = Source("RibbonCommandHandler.cs");
+        Assert.Matches(new Regex(@"Recorder\.Instance\.DisownInput\(\);\s*RibbonInstaller\.MarkClicked\(\)"), Body(h, "class MarkQatHandler"));
+        Assert.Matches(new Regex(@"Recorder\.Instance\.DisownInput\(\);\s*RibbonInstaller\.ToggleFromButton\(\)"), Body(h, "class TabToggleHandler"));
+    }
+
+    [Fact]
+    public void The_idle_that_takes_the_checkpoint_disowns_again_just_before_it()
+    {
+        var r = Source("RibbonInstaller.cs");
+        Assert.Matches(new Regex(@"Recorder\.Instance\.DisownInput\(\);\s*Commands\.Instance\.MarkFromKey\(null\)"), r);
+    }
+
+    [Fact]
+    public void Disowning_does_nothing_when_not_recording_and_never_throws()
+    {
+        var body = Body(Source("Recorder.cs"), "public void DisownInput()");
+        Assert.Contains("if (_w != null) _claimedTick = _inputTick", body);
+        Assert.Contains("catch", body);
+    }
+}

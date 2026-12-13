@@ -22,6 +22,17 @@ public static class RibbonInstaller
     static long _activateUntil;                                // RETRACERIBBON asked for the tab to be active; honoured by the next repair until this tick
     static readonly LastTabTracker _lastTab = new();           // the tab that was active before the Retrace tab (setting recordStartTab = last)
     static bool _everBuilt;                                    // the tab has been built once in this session: a later build is a repair
+    static readonly RetraceTabState _state = new();            // the wanted state of the tab: hidden by the person, or by Retrace while a recording runs (Core/TabToggle)
+    static readonly RecordingEdge _edge = new();               // a recording started or ended, seen from the Idle tick, whichever way it did
+    static readonly DistinctOnce _qatFailureLog = new();
+    static System.Windows.Threading.DispatcherTimer? _qatTimer;   // the 30 s check of the Quick Access Toolbar (Idle does not fire while AutoCAD sits idle)
+    static volatile bool _qatAsap = true;                      // check at the next Idle: the first moment, a rebuilt ribbon
+    static readonly HashSet<string> _qatEver = new();          // the buttons (by id) that were added once in this session
+    static readonly DistinctOnce _qatStateLog = new();
+    static string? _qatTipApplied;                             // the tooltip the button was last made with (never read back from the toolbar)
+    static volatile bool _qatTipDirty;                         // the wanted tooltip differs: the next Idle replaces the button
+    static readonly QatGuards _qatGuards = new();              // per button: holds the re-add back when the toolbar drops that button every time (one button's trouble never pauses the other)
+    static volatile bool _markClicked;                         // the checkpoint button was clicked: the next Idle takes the checkpoint (the click itself does nothing else)
 
 
     public static void Install()
@@ -36,6 +47,13 @@ public static class RibbonInstaller
         catch (System.Exception ex) { Log.Error("filedia hooks", ex); }
         try { ComponentManager.ItemInitialized += OnItemInitialized; }
         catch (System.Exception ex) { Log.Error("ribbon hooks", ex); }
+        try
+        {
+            _qatTimer = new System.Windows.Threading.DispatcherTimer(System.Windows.Threading.DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(QatRules.IntervalMs) };
+            _qatTimer.Tick += (_, _) => { QatCheck(QatRules.AddedAgain); if (_qatTipDirty) { _qatTipDirty = false; ReplaceQatButton(); } };   // runs on the UI thread, with no event of AutoCAD involved
+            _qatTimer.Start();
+        }
+        catch (System.Exception ex) { Log.Error("quick access timer", ex); }
     }
 
     public static void Uninstall()
@@ -50,6 +68,8 @@ public static class RibbonInstaller
         catch (System.Exception) { }
         try { ComponentManager.ItemInitialized -= OnItemInitialized; } catch (System.Exception) { }
         Unwatch();
+        try { _qatTimer?.Stop(); _qatTimer = null; } catch (System.Exception) { }
+        QatRemove();
         try
         {
             var rc = ComponentManager.Ribbon;
@@ -105,6 +125,10 @@ public static class RibbonInstaller
         try
         {
             var now = Environment.TickCount64;
+            _edge.Observe(Recorder.Instance.IsRecording, Recorder.Instance.StartCount);
+            if (_qatTipDirty) { _qatTipDirty = false; ReplaceQatButton(); }   // the tooltip changed (a click, a command): the button is replaced here, not inside the click
+            if (_markClicked) TakeMarkClick();                                // the checkpoint button: its click only set the flag
+            if (_edge.Pending != RecordingEdge.Edge.None) OnRecordingEdge();   // hide the tab when a recording starts, show it when it ends (kept until the ribbon is ready)
             if (_startPending is { } st && Recorder.Instance.IsRecording) { _startPending = null; DoRecordStart(st); }   // setting recordStartTab, asked for by RETRACERECORD
             else _startPending = null;
             if (_watched != null) NoteActive(_watched);                     // the active tab, read on every Idle (a property read): a quick tab visit is not missed
@@ -118,11 +142,13 @@ public static class RibbonInstaller
             if (RibbonCapture.Running) return;                               // RETRACECAPTURERIBBON switches workspaces itself: repair after it, uncounted
             var rc = ComponentManager.Ribbon;
             if (rc == null) return;                                          // no ribbon yet: the pending request stays, the next second looks again
-            if (Watch(rc)) _pending ??= RestoreReason.RibbonReplaced;
+            if (Watch(rc)) { _pending ??= RestoreReason.RibbonReplaced; _qatAsap = true; }
+            if (taken is RestoreReason.WorkspaceChanged or RestoreReason.RibbonReplaced) _qatAsap = true;
+            if (_qatAsap && RestoreSettle.Ready(now, _lastChange)) { _qatAsap = false; QatCheck(QatRules.AddedAfterRebuild); }   // the first moment the toolbar exists, and after a rebuilt ribbon
             if (rc.Tabs.Any(t => t.Id == RetraceTab.TabId))
             {
                 _pending = null;
-                if (due) { RefreshFromSettings(false); RefreshFileDia(); }   // settings.json changed elsewhere: follow it; FILEDIA: a cheap read, catches any missed event
+                if (due) { SyncLiveTab(rc); RefreshFromSettings(false); RefreshFileDia(); }   // settings.json changed elsewhere: follow it; FILEDIA: a cheap read, catches any missed event
                 return;
             }
             // The tab is not in the collection. Only that is repaired by itself (a hidden tab or a closed ribbon is the user's choice).
@@ -147,7 +173,7 @@ public static class RibbonInstaller
                 {
                     _activateUntil = 0;
                     var tab = rc.Tabs.FirstOrDefault(t => t.Id == RetraceTab.TabId);
-                    if (tab != null) { _busy = true; try { tab.IsActive = true; } finally { _busy = false; } }
+                    if (tab != null && !_state.WantHidden) { _busy = true; try { tab.IsActive = true; } finally { _busy = false; } }
                 }
                 RefreshFromSettings(true);
                 RefreshFileDia();
@@ -167,6 +193,7 @@ public static class RibbonInstaller
             rc.Tabs.Add(tab);
             ShowCheckpointKey(tab);
             Place(rc, tab, RibbonTabPosition.ReadSettingFromDisk());
+            if (_state.WantHidden) tab.IsVisible = false;   // hidden by the person or while a recording runs: a rebuilt tab stays hidden
             _lastFailure = null;
             _failureLog.IsNew(null);
             return true;
@@ -179,6 +206,325 @@ public static class RibbonInstaller
             return false;
         }
         finally { _busy = false; }
+    }
+
+    // ---- The Retrace tab: shown or hidden (the Quick Access Toolbar button, RETRACETAB, the recording) -------------------------------------------------
+
+    static RibbonTab? OwnTab(RibbonControl? rc) => rc?.Tabs.FirstOrDefault(t => t.Id == RetraceTab.TabId);
+
+    /// <summary>RETRACETAB / -RETRACETAB / the button: <paramref name="how"/> is Show, Hide or Toggle. Toggle decides from the tab as the ribbon shows it now (AutoCAD's Show Tabs menu may have changed it).
+    /// Returns the one line that says what the tab is now, or why nothing changed. Never throws.</summary>
+    public static string SetTab(string how, string source)
+    {
+        try
+        {
+            var rc = ComponentManager.Ribbon;
+            if (rc == null) return "The ribbon is not there. Type RIBBON, then RETRACETAB.";
+            var tab = OwnTab(rc);
+            var showingNow = tab?.IsVisible ?? !_state.WantHidden;
+            var move = how switch { "Show" => _state.UserSet(true), "Hide" => _state.UserSet(false), _ => _state.UserToggle(showingNow) };
+            _edge.PersonChose();   // a recording start that is still waiting must not hide the tab again
+            var open = RibbonOpen(rc);
+            if (!ApplyMove(rc, move, RecordStartTab.Last, source, out var why))
+            {
+                if (move.Change == TabChange.Hide) _state.UserSet(true);   // not hidden after all: the wanted state is what the ribbon shows
+                return why ?? "The Retrace tab could not be changed (see retrace.log).";
+            }
+            var line = QatRules.StateLine(!_state.WantHidden);
+            if (!_state.WantHidden && !open) line += " The ribbon is closed: type RIBBON to open it.";
+            return line;
+        }
+        catch (System.Exception ex)
+        {
+            Log.Error("RETRACETAB", ex);
+            return "RETRACETAB failed: " + ex.Message;
+        }
+    }
+
+    /// <summary>The button's click: it only calls <see cref="SetTab"/>, which logs. A person sees the tab change; any line that is more than the plain state is printed.</summary>
+    internal static void ToggleFromButton()
+    {
+        var line = SetTab("Toggle", "button");
+        if (line != QatRules.StateLine(true) && line != QatRules.StateLine(false)) Commands.Print(line);
+    }
+
+    /// <summary>Does what <paramref name="move"/> says to the Retrace tab of <paramref name="rc"/>; false (with <paramref name="why"/>, a line for the command line) when it could not be done. A change that leaves the active tab is told to
+    /// the recorder first, so it is no step, no tab event and no picture. The active Retrace tab is never hidden when no other tab can be made active: AutoCAD would pick one itself and the recorder would write a tab event for it.</summary>
+    static bool ApplyMove(RibbonControl rc, TabMove move, string leaveMode, string source, out string? why)
+    {
+        why = null;
+        if (move.Change == TabChange.None) return true;
+        try
+        {
+            var tab = OwnTab(rc);
+            if (move.Change == TabChange.Show)
+            {
+                if (tab == null)
+                {
+                    if (!TryBuild(rc, out var failure)) { why = RibbonRestoreRules.Message(RibbonFinding.TabMissing, false, failure ?? _lastFailure ?? "unknown"); return false; }
+                    _everBuilt = true;
+                    RefreshFromSettings(true);
+                    RefreshFileDia();
+                    tab = OwnTab(rc);
+                }
+                if (tab == null) { why = "The Retrace tab could not be built (see retrace.log)."; return false; }
+                _busy = true;
+                try { tab.IsVisible = true; if (move.Activate) tab.IsActive = true; }
+                finally { _busy = false; }
+                Log.Info($"tab: Retrace tab shown ({source})" + (move.Activate ? ", active" : ""));
+            }
+            else if (tab != null)
+            {
+                string? rule = null;
+                if (ReferenceEquals(rc.ActiveTab, tab) || string.Equals(rc.ActiveTab?.Id, RetraceTab.TabId, StringComparison.OrdinalIgnoreCase))
+                {
+                    var facts = rc.Tabs.Select(t => new TabFact(t.Id ?? "", t.Title ?? "", t.IsVisible, t.IsContextualTab)).ToList();
+                    var choice = RecordStartTab.Choose(leaveMode, facts, RetraceTab.TabId, _lastTab.Id, true);
+                    var target = choice.TabId == null ? null : rc.Tabs.FirstOrDefault(t => string.Equals(t.Id, choice.TabId, StringComparison.OrdinalIgnoreCase));
+                    if (target == null)
+                    {
+                        why = "The Retrace tab was left as it is: no other tab can be made the active one.";
+                        Log.Info($"tab: Retrace tab not hidden ({source}): {choice.Rule}");
+                        return false;
+                    }
+                    Recorder.Instance.NoteTabSwitch(target.Id);   // before the switch: the recorder reads the new active tab as already known
+                    _busy = true;
+                    try { rc.ActiveTab = target; if (!ReferenceEquals(rc.ActiveTab, target)) target.IsActive = true; }
+                    catch (System.Exception ex) { Log.Error("tab leave", ex); }
+                    finally { _busy = false; }
+                    rule = choice.Rule;
+                }
+                _busy = true;
+                try { tab.IsVisible = false; }
+                finally { _busy = false; }
+                try { Recorder.Instance.NoteTabSwitch(RecordStartTab.RecorderSyncId(rc.ActiveTab?.Id)); } catch (System.Exception) { }
+                Log.Info($"tab: Retrace tab hidden ({source})" + (rule == null ? "" : ": " + rule) + $"; active tab is now {rc.ActiveTab?.Id ?? "none"}");
+            }
+            ShowQatState();
+            return true;
+        }
+        catch (System.Exception ex)
+        {
+            Log.Error("tab change", ex);
+            why = "The Retrace tab could not be changed: " + ex.Message;
+            return false;
+        }
+    }
+
+    /// <summary>Looked at on every due Idle: the live tab against the wanted state. A tab shown or hidden through AutoCAD's own Show Tabs menu is the person's choice and becomes the wanted state (so a rebuild builds it that way),
+    /// and the button's tooltip follows the live tab. Never throws.</summary>
+    static void SyncLiveTab(RibbonControl rc)
+    {
+        try
+        {
+            if (OwnTab(rc) is not { } tab) return;
+            if (_state.SyncLive(tab.IsVisible)) Log.Info("tab: Retrace tab " + (tab.IsVisible ? "shown" : "hidden") + " in the ribbon's own Show Tabs menu: taken as the person's choice");
+            ShowQatState();
+        }
+        catch (System.Exception ex) { Log.Error("tab sync", ex); }
+    }
+
+    /// <summary>A recording started, ended, or was replaced by a new one (seen on Idle: <see cref="RecordingEdge"/>). It is dealt with only when <see cref="RecordingEdge.TakeIfReady"/> says so: a start once the ribbon and the tab exist (an
+    /// autostart recording starts before the tab is built), an end that must show the tab once the ribbon is there (and quiet, when the tab has to be built), never during a ribbon capture; until then it stays pending. A choice of the person
+    /// while a start is pending finishes that start without a hide. Started and the setting <c>hideTabWhileRecording</c> on: the tab is hidden, also from a script and with <c>recordStartTab</c> = stay (the tab then goes to the last tab,
+    /// else Home), and this is the one tab change of the record start (the record-start switch of <c>recordStartTab</c> is dropped for that start). Ended: the tab is shown again when this hid it. Restarted: both, in that order. Never throws.</summary>
+    static void OnRecordingEdge()
+    {
+        try
+        {
+            var rc = ComponentManager.Ribbon;
+            var edge = _edge.TakeIfReady(rc != null, OwnTab(rc) != null, RibbonCapture.Running, RestoreSettle.Ready(Environment.TickCount64, _lastChange), _state.AutoHidden);
+            if (edge == RecordingEdge.Edge.None) return;
+            if (edge is RecordingEdge.Edge.Ended or RecordingEdge.Edge.Restarted)
+            {
+                var move = _state.RecordingStopped();
+                if (move.Change == TabChange.Show && rc != null) ApplyMove(rc, move, RecordStartTab.Last, "recording stopped", out _);   // a tab that cannot be built now is built shown by the next repair (the state says shown)
+            }
+            if (edge is RecordingEdge.Edge.Started or RecordingEdge.Edge.Restarted && rc != null && OwnTab(rc) is { } tab)
+            {
+                var on = RetraceSettings.Load().HideTabWhileRecording && Replayer.Current == null;
+                var active = ReferenceEquals(rc.ActiveTab, tab) || string.Equals(rc.ActiveTab?.Id, RetraceTab.TabId, StringComparison.OrdinalIgnoreCase);
+                var move = _state.RecordingStarted(on, tab.IsVisible, active);
+                if (move.Change == TabChange.Hide)
+                {
+                    var mode = RecordStartTab.Normalize(RetraceSettings.Load().RecordStartTab);
+                    if (ApplyMove(rc, move, mode == RecordStartTab.Stay ? RecordStartTab.Last : mode, "recording started", out _)) _startPending = null;
+                    else _state.RecordingStopped();   // not hidden after all (no other tab to show): nothing to undo at the stop
+                }
+            }
+        }
+        catch (System.Exception ex) { Log.Error("recording edge", ex); }
+    }
+
+    // ---- The Quick Access Toolbar button -----------------------------------------------------------------------------------------------------------------
+
+    static RibbonButton MakeQatButton(string id = QatRules.ButtonId)
+    {
+        if (id == QatRules.MarkButtonId) return MakeMarkButton();
+        var b = new RibbonButton();
+        b.Id = QatRules.ButtonId;
+        b.Name = "Retrace tab";
+        b.Text = "Retrace tab";
+        b.ShowText = false;
+        b.ShowImage = true;
+        b.Size = RibbonItemSize.Standard;
+        b.Image = RibbonIcons.Make("tabtoggle", 16);
+        b.LargeImage = RibbonIcons.Make("tabtoggle", 32);
+        var tip = QatRules.Tip(TabShowing());
+        _qatTipApplied = tip;
+        b.ToolTip = tip;
+        b.Description = tip;
+        b.CommandHandler = new TabToggleHandler();
+        return b;
+    }
+
+    /// <summary>The checkpoint button: the flag icon of the ribbon's Checkpoint button; a click only sets a flag (<see cref="MarkClicked"/>) and the checkpoint is taken at the next Idle, so no command is cancelled.</summary>
+    static RibbonButton MakeMarkButton()
+    {
+        var b = new RibbonButton();
+        b.Id = QatRules.MarkButtonId;
+        b.Name = "Retrace checkpoint";
+        b.Text = "Retrace checkpoint";
+        b.ShowText = false;
+        b.ShowImage = true;
+        b.Size = RibbonItemSize.Standard;
+        b.Image = RibbonIcons.Make("flag", 16);
+        b.LargeImage = RibbonIcons.Make("flag", 32);
+        b.ToolTip = QatRules.MarkTip;
+        b.Description = QatRules.MarkTip;
+        b.CommandHandler = new MarkQatHandler();
+        return b;
+    }
+
+    /// <summary>The tab as the ribbon shows it now; the wanted state while there is no tab.</summary>
+    static bool TabShowing()
+    {
+        try { return OwnTab(ComponentManager.Ribbon)?.IsVisible ?? !_state.WantHidden; }
+        catch (System.Exception) { return !_state.WantHidden; }
+    }
+
+    /// <summary>The check: exactly one of each of the two Retrace buttons on the Quick Access Toolbar. A missing one is added; extras of one are cut back to one. Runs from the 30 s timer and, once, from Idle at the first moment the toolbar exists and after a
+    /// rebuilt ribbon. Not while a ribbon capture or a replay runs (the next check does it). One log line per add, one per distinct failure; a toolbar that drops the button every time is held off by <see cref="QatGuard"/>. Never throws.</summary>
+    static void QatCheck(string addedLine)
+    {
+        try
+        {
+            if (!_hooked || RibbonCapture.Running) return;
+            if (!RestoreSettle.Ready(Environment.TickCount64, _lastChange)) { _qatAsap = true; return; }   // AutoCAD is still changing the ribbon: look again when it is quiet
+            if (Replayer.Current != null) { _qatAsap = true; return; }   // not in the middle of a run: the first check after it adds the button
+            var qat = ComponentManager.QuickAccessToolBar;   // the toolbar object may be replaced by AutoCAD: it is read again every check
+            if (qat?.Items is not { } items) { _qatAsap = true; return; }   // the toolbar is not there yet: look again at the next Idle
+            foreach (var def in QatRules.Buttons)
+            {
+                try
+                {
+                var mine = items.Where(i => i != null && i.Id == def.Id).ToList();
+                var guard = _qatGuards.For(def.Id);
+                var ever = _qatEver.Contains(def.Id);
+                switch (QatRules.Decide(mine.Count))
+                {
+                    case QatAction.Add:
+                        switch (guard.TryAdd(ever && addedLine != QatRules.AddedAfterRebuild))   // an add after a rebuilt ribbon is no sign of a toolbar that drops the button: it does not count
+                        {
+                            case QatGuard.Gate.Allowed:
+                                items.Insert(Math.Min(QatRules.InsertIndex(items.Select(i => i?.Id).ToList(), def.Id), items.Count), MakeQatButton(def.Id));   // next to the other Retrace button, in the same order every time
+                                Log.Info(!ever ? def.AddedAtStart : addedLine == QatRules.AddedAfterRebuild ? def.AddedAfterRebuild : def.AddedAgain);
+                                _qatEver.Add(def.Id);
+                                break;
+                            case QatGuard.Gate.JustPaused:
+                                Log.Info(def.PausedLine);
+                                break;
+                        }
+                        break;
+                    case QatAction.RemoveExtras:
+                        guard.Ok();
+                        var keep = QatRules.PickToKeep(items.Select(i => i?.Id).ToList(), def.Id);   // the copy next to the other Retrace button stays
+                        var keepItem = keep >= 0 ? items[keep] : mine[0];
+                        foreach (var extra in mine.Where(m => !ReferenceEquals(m, keepItem)).ToList()) items.Remove(extra);
+                        Log.Info(def.RemovedExtras(mine.Count - 1));
+                        break;
+                    default:
+                        guard.Ok();
+                        break;
+                }
+                _qatGuards.Failures(def.Id).IsNew(null);   // this button's iteration worked: a later failure is news again
+                }
+                catch (System.Exception ex)
+                {
+                    var key = ex.GetType().Name + ": " + ex.Message;
+                    if (_qatGuards.Failures(def.Id).IsNew(key)) Log.Error("quick access (" + def.Noun + ")", ex);
+                }
+            }
+        }
+        catch (System.Exception ex)
+        {
+            var key = ex.GetType().Name + ": " + ex.Message;
+            if (_qatFailureLog.IsNew(key)) Log.Error("quick access", ex);
+        }
+        ShowQatState();   // whatever happened above
+    }
+
+    /// <summary>The checkpoint button was clicked. Only a flag is set here (no work in a click); <see cref="OnIdle"/> takes the checkpoint. During a replay the click does nothing but a line in retrace.log (nothing on the command line,
+    /// which a replay reads).</summary>
+    internal static void MarkClicked()
+    {
+        if (Replayer.Current != null) { Log.Info(QatRules.ReplayLine); return; }
+        _markClicked = true;
+    }
+
+    /// <summary>The next Idle after a click on the checkpoint button: the same checkpoint as the shortcut (<see cref="Commands.MarkFromKey"/>: taken at once, or when the running command ends, and it does not cancel anything). With no recording running
+    /// the person gets the line the ribbon's Checkpoint button gives. No cursor context: the cursor was on the toolbar, so the checkpoint gets its automatic name. Never throws.</summary>
+    static void TakeMarkClick()
+    {
+        try
+        {
+            _markClicked = false;
+            // MarkPending (read, Commands.cs untouched): the shortcut was pressed in the running command, its checkpoint stands
+            switch (MarkClick.Decide(Replayer.Current != null, Recorder.Instance.IsRecording, Recorder.Instance.MarkPending))
+            {
+                case MarkClickAction.PrintNotRecording: Commands.Print(QatRules.NotRecordingLine); break;
+                case MarkClickAction.Take: Recorder.Instance.DisownInput(); Commands.Instance.MarkFromKey(null); break;   // the Idle may come after the click: the newest input answers no prompt
+            }
+        }
+        catch (System.Exception ex) { Log.Error("checkpoint button", ex); }
+    }
+
+    /// <summary>The button's tooltip says what a click does now (from the live tab). The toolbar draws a copy of the item it was given, so a tooltip changed on the item never reaches the screen: when the wanted tooltip differs from the one
+    /// the button was made with, the button is replaced at the next Idle (<see cref="ReplaceQatButton"/>), never inside its own click. Never throws.</summary>
+    static void ShowQatState()
+    {
+        try { if (_qatTipApplied != null && QatRules.Tip(TabShowing()) != _qatTipApplied) _qatTipDirty = true; }
+        catch (System.Exception ex) { if (_qatStateLog.IsNew(ex.GetType().Name + ": " + ex.Message)) Log.Error("quick access state", ex); }
+    }
+
+    /// <summary>Replaces the Retrace button, in the same place, by a new one with the wanted tooltip. Our own change: no flag for the repair. Never throws.</summary>
+    static void ReplaceQatButton()
+    {
+        try
+        {
+            if (!_hooked || ComponentManager.QuickAccessToolBar?.Items is not { } items) return;
+            for (var i = 0; i < items.Count; i++)
+            {
+                if (items[i] is not { } it || it.Id != QatRules.ButtonId) continue;
+                _busy = true;
+                try { items.RemoveAt(i); items.Insert(Math.Min(i, items.Count), MakeQatButton()); }
+                finally { _busy = false; }
+                Log.Info("quick access: Retrace button tooltip is now \"" + _qatTipApplied + "\"");
+                break;
+            }
+            _qatStateLog.IsNew(null);
+        }
+        catch (System.Exception ex) { if (_qatStateLog.IsNew(ex.GetType().Name + ": " + ex.Message)) Log.Error("quick access state", ex); }
+    }
+
+    static void QatRemove()
+    {
+        try
+        {
+            if (ComponentManager.QuickAccessToolBar?.Items is not { } items) return;
+            foreach (var it in items.Where(i => i != null && QatRules.Buttons.Any(d => d.Id == i.Id)).ToList()) items.Remove(it);
+        }
+        catch (System.Exception) { }
     }
 
     /// <summary>The ribbon's own state, not the AutoCAD window's: RIBBONSTATE (0 = closed, also when the window is minimized the ribbon is open).</summary>
@@ -206,6 +552,8 @@ public static class RibbonInstaller
         {
             var earlierFailure = _lastFailure;
             _guard.Reset();
+            _state.UserSet(true);
+            _edge.PersonChose();   // RETRACERIBBON shows the tab: the wanted state is "shown" from now on (the button's tooltip follows)
             _maybeMissing.Take();
             _pending = null;
             var rc = ComponentManager.Ribbon;
@@ -242,6 +590,7 @@ public static class RibbonInstaller
                 finally { _busy = false; }
                 RefreshFromSettings(true);
                 RefreshFileDia();
+                ShowQatState();
             }
             // a ribbon that was just opened may load its workspace tabs later and drop the tab again: the automatic repair then makes it the active one
             _activateUntil = Environment.TickCount64 + 8000;
@@ -397,7 +746,7 @@ public static class RibbonInstaller
         catch (System.Exception ex) { Log.Error("record start tab capture", ex); return new RecordStartState(false, null); }
     }
 
-    /// <summary>Setting recordStartTab: once a recording has really started, show the Home tab, the tab that was active before the Retrace tab, or stay. It switches only when the Retrace tab was the active tab when the
+    /// <summary>Setting recordStartTab: once a recording has really started (with the setting hideTabWhileRecording on, <see cref="OnRecordingEdge"/> hides the tab at every start and makes this one tab change itself, also for a script and for stay, which then goes to the last tab; this switch is what remains when that setting is off or the tab was not hidden), show the Home tab, the tab that was active before the Retrace tab, or stay. It switches only when the Retrace tab was the active tab when the
     /// command began (a typed RETRACERECORD with the Retrace tab active cannot be told from a click on Record, and does switch; a typed command or the Quick Access Toolbar with another tab active does not) and is still the active tab
     /// at the next Idle, and not from a script or LISP, not during a replay, not with the ribbon closed or minimized. The switch is told to the recorder first, so it is no step and takes no picture. Never throws.</summary>
     internal static void ApplyRecordStart(RecordStartState state)

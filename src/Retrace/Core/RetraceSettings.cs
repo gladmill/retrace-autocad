@@ -103,6 +103,9 @@ public sealed class RetraceSettings
     [JsonPropertyName("recordStartTab")] public string RecordStartTab { get => _recordStartTab; set => _recordStartTab = Retrace.Core.RecordStartTab.Normalize(value); }
     string _recordStartTab = Retrace.Core.RecordStartTab.Home;
 
+    /// <summary>While a recording runs the Retrace tab is hidden (the Quick Access Toolbar button shows it), and shown again when the recording stops. On by default; off = the tab stays as it is.</summary>
+    [JsonPropertyName("hideTabWhileRecording")] public bool HideTabWhileRecording { get; set; } = true;
+
     /// <summary>Under SDI = 1 a test replaces the open drawing: with this on, the unsaved changes of that drawing are discarded (its modified flag is cleared, nothing is saved) and the test starts; off (default): the test refuses
     /// to start over a drawing with unsaved changes. See <see cref="SdiGuard.Decide"/>.</summary>
     [JsonPropertyName("sdiDiscardChanges")] public bool SdiDiscardChanges { get; set; } = false;

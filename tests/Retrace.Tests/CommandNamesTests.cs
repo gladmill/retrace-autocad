@@ -11,7 +11,7 @@ public class CommandNamesTests
     static readonly string[] Expected =
     {
         "-RETRACEMAP", "-RETRACEMARK", "-RETRACESETTINGS", "-RETRACESTOP", "RETRACECAPTUREDCL", "RETRACECAPTURERIBBON", "RETRACECHECKPOINTS", "RETRACECLOSEALL", "RETRACEDOCS", "RETRACEFOLDER", "RETRACEGUIDE", "RETRACEMAP", "RETRACEMARK", "RETRACEOPEN",
-        "RETRACERECORD", "RETRACERIBBON", "RETRACEREPLAY", "RETRACERUN", "RETRACESCR", "RETRACESETTINGS", "RETRACESTATUS", "RETRACESTEP", "RETRACESTEPS", "RETRACESTOP", "RETRACETDOC", "-RETRACETDOC", "RETRACESUITE", "-RETRACESUITE", "RETRACETYPE", "RETRACEEVIDENCE", "-RETRACEEVIDENCE",
+        "RETRACERECORD", "RETRACERIBBON", "RETRACEREPLAY", "RETRACERUN", "RETRACESCR", "RETRACESETTINGS", "RETRACESTATUS", "RETRACESTEP", "RETRACESTEPS", "RETRACESTOP", "RETRACETAB", "-RETRACETAB", "RETRACETDOC", "-RETRACETDOC", "RETRACESUITE", "-RETRACESUITE", "RETRACETYPE", "RETRACEEVIDENCE", "-RETRACEEVIDENCE",
     };
 
     static string Source(string file) => File.ReadAllText(Path.Combine(LayerRulesTests.SourceRoot(), "AutoCad", file));
@@ -115,7 +115,7 @@ public class CommandNamesTests
         var bad = new List<string>();
         foreach (var f in Directory.GetFiles(LayerRulesTests.SourceRoot(), "*.cs", SearchOption.AllDirectories))
             foreach (Match m in Regex.Matches(File.ReadAllText(f), @"\bRETRACE[A-Z_]*\b"))
-                if (!known.Contains(m.Value) && !m.Value.StartsWith("RETRACE_FOLDER", StringComparison.Ordinal) && m.Value != "RETRACE_PROMPTS" && m.Value != "RETRACE_FILEDIA" && m.Value != "RETRACEFOLDER_TESTS" && m.Value != "RETRACEFOLDER_CAPTURES" && m.Value != "RETRACEFOLDER_DOCS" && m.Value != "RETRACE")
+                if (!known.Contains(m.Value) && !m.Value.StartsWith("RETRACE_FOLDER", StringComparison.Ordinal) && m.Value != "RETRACE_PROMPTS" && m.Value != "RETRACE_TABTOGGLE" && m.Value != "RETRACE_QATMARK" && m.Value != "RETRACE_FILEDIA" && m.Value != "RETRACEFOLDER_TESTS" && m.Value != "RETRACEFOLDER_CAPTURES" && m.Value != "RETRACEFOLDER_DOCS" && m.Value != "RETRACE")
                     bad.Add($"{Path.GetFileName(f)}: {m.Value}");
         Assert.Empty(bad.Distinct());
     }

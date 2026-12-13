@@ -1,5 +1,15 @@
 # Retrace changelog
 
+## 0.6.26 (2026-12-12)
+
+- **A Quick Access Toolbar button shows and hides the Retrace tab; the tab is hidden while a recording runs.**
+  - One button (`RETRACE_TABTOGGLE`) on AutoCAD's Quick Access Toolbar hides the Retrace tab (another tab becomes active: the one before it, else Home) or shows it (and makes it the active tab). The tooltip says what the next click does. `RETRACETAB` toggles from the command line; `-RETRACETAB` asks `Show/Hide/Toggle` (for scripts). A tab hidden this way is built hidden again after a workspace switch or a rebuilt ribbon; `RETRACERIBBON` always shows it. Not kept across AutoCAD sessions.
+  - Every 30 seconds (a timer on the UI thread, because the Idle event does not fire while AutoCAD sits idle) Retrace checks that the toolbar holds exactly one Retrace button, and adds it when it is missing (also at the first moment the toolbar exists and after a rebuilt ribbon). One log line per add. A button removed by hand comes back at the next check.
+  - New setting `hideTabWhileRecording` (on by default; Settings, `-RETRACESETTINGS`, the status listing, the recording header): the tab is hidden once a recording has started, whichever way it was started, and shown again when it stops, by any path. Only a hide made by Retrace is undone; a tab the person hid, or showed, with the button is left as they chose. The one tab change of the record start follows `recordStartTab`. None of this is a step, a tab event or a picture, and it does not count in "Rec N".
+  - A second button (`RETRACE_QATMARK`, the flag icon, tooltip "Add a checkpoint (Retrace)") sits next to it and adds a checkpoint without cancelling the command you are in (it works like the checkpoint shortcut: at the end of a running command, with a line on the command line), so a checkpoint is one click while the tab is hidden during a recording. With no recording running it prints "Not recording. Use RETRACERECORD."; during a replay the click does nothing. The 30 s check looks after both buttons: each missing one is added next to the other, extras are cut, and each has its own back-off. No new command and no new setting.
+  - A click on either button while a command waits for a point is not recorded as a pick (it used to be written as a point picked by mouse at the toolbar, and the replay drew an extra segment).
+  - Pure decisions in `Core/TabToggle.cs`, tests in `TabToggleTests`.
+
 ## 0.6.25 (2026-12-09)
 
 - **Dialogs whose boxes have no label and share one control id are replayed by where the box sits.** A native dialog that paints its labels, gives every edit and combo on a page one control id and makes the boxes under a combo again when it changes
