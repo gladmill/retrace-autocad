@@ -17,17 +17,42 @@ public sealed class RibbonCommandHandler : System.Windows.Input.ICommand
     {
         try
         {
+            if (parameter is not RibbonButton button) return;
+            Run(button.Id, button.CommandParameter as string);
+        }
+        catch (System.Exception ex) { Log.Error("ribbon click", ex); }
+    }
+
+    /// <summary>Types the macro of the button with this id into the active drawing (the ribbon's buttons; the Quick Access checkpoint button does not use it).</summary>
+    public static void Run(string id, string? macro)
+    {
+        try
+        {
             var doc = AcApp.DocumentManager.MdiActiveDocument;
-            if (doc == null || parameter is not RibbonButton button) return;
-            var macro = button.CommandParameter as string;
-            if (string.IsNullOrWhiteSpace(macro)) macro = "_" + button.Id + " ";
-            if (RibbonPrompts.IsPaired(button.Id))   // the Prompts toggle: Settings, Training doc, Map and Stop run their command-line form
-                macro = RibbonPrompts.Macro(button.Id, macro, Ask.UiSetting() ? PromptStyles.Ui : PromptStyles.CommandLine);
+            if (doc == null) return;
+            if (string.IsNullOrWhiteSpace(macro)) macro = "_" + id + " ";
+            if (RibbonPrompts.IsPaired(id))   // the Prompts toggle: Settings, Training doc, Map and Stop run their command-line form
+                macro = RibbonPrompts.Macro(id, macro, Ask.UiSetting() ? PromptStyles.Ui : PromptStyles.CommandLine);
             var text = macro.Replace("^C", "\u001b").Replace(";", "\n");
             StatusBoardHost.UserClicked(macro);   // a person clicked: the run this starts is the user's (status board owner)
             SdiDocs.Send(doc, text, true, false, false);
         }
         catch (System.Exception ex) { Log.Error("ribbon click", ex); }
+    }
+}
+
+/// <summary>The Quick Access Toolbar's checkpoint button: a click only sets a flag; the next Idle takes the checkpoint the way the checkpoint shortcut does (no ^C^C: a running command is not cancelled). Its id starts with RETRACE,
+/// so a recording sees no click on it, only the checkpoint.</summary>
+public sealed class MarkQatHandler : System.Windows.Input.ICommand
+{
+    public bool CanExecute(object? parameter) => true;
+
+    public event EventHandler? CanExecuteChanged { add { } remove { } }
+
+    public void Execute(object? parameter)
+    {
+        try { Recorder.Instance.DisownInput(); RibbonInstaller.MarkClicked(); }   // the click answers no prompt
+        catch (System.Exception ex) { Log.Error("checkpoint button click", ex); }
     }
 }
 
@@ -67,6 +92,20 @@ public sealed class PromptToggleHandler : System.Windows.Input.ICommand
             RibbonInstaller.RefreshFromSettings(true);
         }
         catch (System.Exception ex) { Log.Error("prompts toggle", ex); }
+    }
+}
+
+/// <summary>The Quick Access Toolbar button: shows or hides the Retrace tab. It is no step of a recording (its id starts with RETRACE) and runs no command.</summary>
+public sealed class TabToggleHandler : System.Windows.Input.ICommand
+{
+    public bool CanExecute(object? parameter) => true;
+
+    public event EventHandler? CanExecuteChanged { add { } remove { } }
+
+    public void Execute(object? parameter)
+    {
+        try { Recorder.Instance.DisownInput(); RibbonInstaller.ToggleFromButton(); }   // the click answers no prompt
+        catch (System.Exception ex) { Log.Error("tab toggle click", ex); }
     }
 }
 

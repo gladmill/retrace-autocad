@@ -70,7 +70,8 @@ sealed class SettingsWindow : Window
         (RecordStartTab.Last, "Go back to the tab that was active before the Retrace tab"),
         (RecordStartTab.Stay, "Stay on the Retrace tab"),
     };
-    readonly ComboBox _startTab = new() { MinWidth = 360, HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(8, 0, 0, 0), ToolTip = "Applies when you click Record on the Retrace tab and give the test a name: as soon as the recording has started, the ribbon switches tab so the first steps are made where you work. The switch is not recorded and takes no picture. It switches only when the Retrace tab was the active tab when the recording was started (a start with another tab active, for example typed or from the Quick Access Toolbar, scripts and replays do not switch) and is still active when the recording has started. If the earlier tab is gone or hidden, Home is used. Settings key: recordStartTab (home, last, stay)." };
+    readonly ComboBox _startTab = new() { MinWidth = 360, HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(8, 0, 0, 0), ToolTip = "Applies when you click Record on the Retrace tab and give the test a name: as soon as the recording has started, the ribbon switches tab so the first steps are made where you work. The switch is not recorded and takes no picture. It switches only when the Retrace tab was the active tab when the recording was started (a start with another tab active, for example typed or from the Quick Access Toolbar, scripts and replays do not switch) and is still active when the recording has started. If the earlier tab is gone or hidden, Home is used. With \"Hide the Retrace tab while recording\" on (the default) the tab is hidden at every recording start, also from a script, and this choice says where the ribbon goes then: Stay cannot stay on a hidden tab, so it shows the last tab; turn that setting off to keep the behaviour above. Settings key: recordStartTab (home, last, stay)." };
+    readonly CheckBox _hideTab = new() { Content = "Hide the Retrace tab while recording", Margin = new Thickness(0, 6, 0, 0), ToolTip = "While a recording runs the Retrace tab is hidden, so the ribbon looks as it does for the person who will run the test, and it is shown again when the recording stops. Show it any time with the Retrace button on the Quick Access Toolbar; stop with RETRACESTOP, -RETRACESTOP or the checkpoint shortcut. A tab you hid yourself stays hidden. Settings key: hideTabWhileRecording." };
     readonly ComboBox _tabPos = new() { MinWidth = 320, HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(8, 0, 0, 0) };
     readonly List<string> _tabPosValues = new();
     readonly TextBox _key = new() { Width = 180, IsReadOnly = true, IsReadOnlyCaretVisible = false, Padding = new Thickness(3), Margin = new Thickness(8, 0, 0, 0), ToolTip = "Click here, then press the keys. Backspace or Delete turns the shortcut off." };
@@ -196,6 +197,8 @@ sealed class SettingsWindow : Window
         _startTab.SelectedIndex = Math.Max(0, Array.FindIndex(StartTabChoices, c => c.Value == RecordStartTab.Normalize(current.RecordStartTab)));
         startRow.Children.Add(_startTab);
         root.Children.Add(startRow);
+        _hideTab.IsChecked = current.HideTabWhileRecording;
+        root.Children.Add(_hideTab);
 
         var keyRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 10, 0, 0) };
         keyRow.Children.Add(new TextBlock { Text = "Checkpoint shortcut", VerticalAlignment = VerticalAlignment.Center });
@@ -460,6 +463,7 @@ sealed class SettingsWindow : Window
         _shotMode.SelectedIndex = Math.Max(0, Array.FindIndex(ShotModeChoices, c => c.Value == new RetraceSettings().ScreenshotMode));
         _tabPos.SelectedIndex = 0;
         _startTab.SelectedIndex = 0;
+        _hideTab.IsChecked = new RetraceSettings().HideTabWhileRecording;
         var dflt = new RetraceSettings();
         _autoDetect.IsChecked = dflt.AutoDetectBehavior;
         _checkModelSpace.IsChecked = dflt.CheckModelSpace;
@@ -493,7 +497,7 @@ sealed class SettingsWindow : Window
     {
         _rows.Select(r => r.Box.Text), _shots.IsChecked, _dialogValues.IsChecked, _autoFill.IsChecked, _review.IsChecked, _showUi.IsChecked, _sdiDiscard.IsChecked, _uiPrompts.IsChecked, _loadedCuix.IsChecked,
         _captureRibbon.IsChecked, _allWorkspaces.IsChecked, _statusBoard.IsChecked, _showClickArrows.IsChecked, _testDocArrows.IsChecked, _docx.IsChecked, _xlsx.IsChecked,
-        _tdocFront.IsChecked, _tdocAnnotate.IsChecked, _tdocDelay.Text, _suiteTimeout.Text, _postZoom.SelectedIndex, _recordZoom.SelectedIndex, _shotMode.SelectedIndex, _tabPos.SelectedIndex, _startTab.SelectedIndex,
+        _tdocFront.IsChecked, _tdocAnnotate.IsChecked, _tdocDelay.Text, _suiteTimeout.Text, _postZoom.SelectedIndex, _recordZoom.SelectedIndex, _shotMode.SelectedIndex, _tabPos.SelectedIndex, _startTab.SelectedIndex, _hideTab.IsChecked,
         _keyValue, _autoDetect.IsChecked, _checkModelSpace.IsChecked, _basicCheck.IsChecked, _basicItems.Select(b => b.Box.IsChecked), _behaviorBoxes.Select(b => b.Box.IsChecked),
         _recordBoxes.Select(b => b.Box.IsChecked), _sysAdd, _sysRemove,
     });
@@ -552,6 +556,7 @@ sealed class SettingsWindow : Window
         var pos = _tabPos.SelectedIndex >= 0 ? _tabPosValues[_tabPos.SelectedIndex] : RibbonTabPosition.AfterHome;
         s.RibbonTabPosition = pos == RibbonTabPosition.AfterHome ? "" : pos;
         s.RecordStartTab = _startTab.SelectedIndex >= 0 ? StartTabChoices[_startTab.SelectedIndex].Value : RecordStartTab.Home;
+        s.HideTabWhileRecording = _hideTab.IsChecked == true;
         s.CheckpointKey = _keyValue;
         s.AutoDetectBehavior = _autoDetect.IsChecked == true;
         s.CheckModelSpace = _checkModelSpace.IsChecked == true;
