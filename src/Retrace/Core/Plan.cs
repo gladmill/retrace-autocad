@@ -7,7 +7,7 @@ namespace Retrace.Core;
 
 /// <param name="Input">recorder's flag: true = a click/key press led to it, false = mouse-move noise, null = not recorded</param>
 /// <param name="T">time of the result (ms since the session started)</param>
-public sealed record Answer(string Kind, string Status, JsonElement? Value, string? Keyword, string? Message, bool? Input = null, long? Seq = null, long T = 0);
+public sealed record Answer(string Kind, string Status, JsonElement? Value, string? Keyword, string? Message, bool? Input = null, long? Seq = null, long T = 0, string? By = null, IReadOnlyList<Retrace.Engine.Emit.PickedPoint>? Picks = null);
 
 public sealed class Step
 {
@@ -23,6 +23,14 @@ public sealed class Step
     public string? StartsCommand;
     /// <summary>A click on an add-in's status bar item made while this command or LISP ran (inline, like a palette click: it keeps the step it is in). Retrace cannot replay it in place: <see cref="Plan.Problem"/> makes the step a person's. Wording per click.</summary>
     public List<string> InlineStatusClicks = new();
+    /// <summary>Transparent commands (`'ZOOM`) a person typed at the prompt of this step's LISP; they and their answers are left out of the step's answers, so the replay does not feed them to the LISP (a view change does not change the drawing).</summary>
+    public List<string> TransparentCommands = new();
+    /// <summary>Transparent commands typed at the prompt of this step's LISP that do more than change the view (`'-LAYER`, `'SETVAR`, `'OSNAP`, `'COLOR`, `'CAL`): what the LISP draws or is given depends on them, and the replay cannot give them
+    /// where they were typed. Their answers are not the LISP's either. <see cref="Plan.Problem"/> makes the step a person's.</summary>
+    public List<string> TransparentOther = new();
+    /// <summary>LISP step (ribbon click or typed): ribbon clicks that are not view-only (`Tab > Panel > Text`) the person made while the LISP waited, with an answer of the LISP after them. The plan puts those clicks after the whole LISP, so the replay does them after its answers: only a note
+    /// (<see cref="LispRuns.ClickedBetweenNote"/>), the order is not changed.</summary>
+    public List<string> ClickedBetween = new();
     public NativeAction? Native;        // palette: what was done in a native palette (tree item, toolbar button, drop-down); null = .NET palette
     public string? DialogTitle;         // dialog: its title; palette: the palette (its tab in the palette set; Panel = the set)
     public string? Button;              // palette: the button clicked, null when only values changed
@@ -56,6 +64,9 @@ public sealed class Step
     /// <summary>ribbon: the click starts a LISP that runs a SCRIPT file, and the commands the script runs are part of this step (<see cref="Plan.ScriptChain"/>): not typed, not steps of their own.
     /// The replay clicks the button; <see cref="Answers"/> then hold only the answers a person gave after the first dialog opened.</summary>
     public bool ChainClick;
+    /// <summary>ribbon: a LISP run the click started (its `lisp_start` came within <see cref="LispClickMs"/> of the click, with nothing but noise between) is part of this step: <see cref="Lisp"/> holds its first line, the prompts answered inside it are
+    /// <see cref="Answers"/> of the click. No separate `lisp` step. Without answers the replay clicks the button and types nothing (<see cref="ChainClick"/> is set too); with answers it types the macro (else the form) and the answers.</summary>
+    public bool LispClick;
     /// <summary>ChainClick: when the chain's first event happened.</summary>
     public long ChainFromT = long.MaxValue;
     /// <summary>ChainClick: the command the script started last before the first dialog opened (the one that shows it and asks for the rest); null = none. Only the Tdoc names its prompts step after it.</summary>
@@ -248,7 +259,7 @@ public static class Plan
     }
 
     /// <summary>The recording has an `input` flag on at least one prompt (made by a recorder that writes it).</summary>
-    public static bool HasInputFlags(IEnumerable<JsonElement> events) => events.Any(x => Str(x, "type") == "prompt" && x.TryGetProperty("input", out _));
+    public static bool HasInputFlags(IEnumerable<JsonElement> events) => events.Any(x => Str(x, "type") is "prompt" or DragRuns.DroppedType && x.TryGetProperty("input", out _));
 
     /// <summary>A `prompt` event that is a person's answer: `input: true`; in a recording without any `input` flag every prompt may be one. The one predicate of <see cref="ScriptChain"/>, <see cref="Build"/> and the engine's planner.</summary>
     public static bool IsPersonPrompt(JsonElement e, bool hasInputFlags) => Str(e, "type") == "prompt" && (hasInputFlags ? Bool(e, "input") == true : true);
@@ -297,7 +308,7 @@ public static class Plan
             {
                 long rt = Num(list[r], "t");
                 int j = r + 1;
-                while (j < list.Count && (Str(list[j], "type") is "prompt" or "shot" or "view_stale")) j++;
+                while (j < list.Count && (Str(list[j], "type") is "prompt" or "shot" or "view_stale" or DragRuns.DroppedType)) j++;
                 if (j >= list.Count || Num(list[j], "t") - rt > 1000) continue;
                 if (Str(list[j], "type") == "lisp_start" && !IsStartup(list[j]))
                 {
@@ -387,7 +398,7 @@ public static class Plan
     /// <summary>The answer a `prompt` event records. <paramref name="input"/> is the event's `input` flag.</summary>
     static Answer AnswerOf(JsonElement e, ISet<long> staleViews, bool? input) =>
         new(Str(e, "kind") ?? "?", Str(e, "status") ?? "?", e.TryGetProperty("value", out var v) ? (staleViews.Contains(Num(e, "n")) ? ViewSpec.WithoutView(v) : v.Clone()) : null, Str(e, "keyword"), Str(e, "message"), input,
-            e.TryGetProperty("seq", out var sq) && sq.ValueKind == JsonValueKind.Number ? sq.GetInt64() : null, Num(e, "t"));
+            e.TryGetProperty("seq", out var sq) && sq.ValueKind == JsonValueKind.Number ? sq.GetInt64() : null, Num(e, "t"), Str(e, "by"), Retrace.Engine.Emit.PickWording.Read(e));
 
     /// <summary>Adds the answer of a `prompt` event to <paramref name="step"/> unless it only re-asks the previous one: free input at a prompt that also takes keywords (CIRCLE's "radius or [Diameter]" given 10)
     /// comes back as a Keyword result; AutoCAD then re-asks the same message as a different kind, and the typed text already answers it.</summary>
@@ -404,6 +415,7 @@ public static class Plan
         Step? cur = null;
         int depth = 0;
         bool inLisp = false;
+        int lispDepth = 0;   // LISP runs open that no script chain owns: what they do until their lisp_end (commands, prompts, dialogs) belongs to the step that started the outermost one
         string? lastModalTitle = null;
         Step? modalStep = null;
         Step? palette = null;   // the last palette step: a click right after its values joins it
@@ -424,6 +436,9 @@ public static class Plan
         var chainDepth = new Dictionary<Step, int>();   // per script-chain click: how many commands of its script are open before its first dialog
         var chains = ScriptChain(list as IReadOnlyList<JsonElement> ?? list.ToList(), startup);   // event index -> the event index of the ribbon click that owns it
         Step? lispStep = null;   // the LISP step still running (its end time)
+        var lispEnds = LispRuns.EndsBefore(list, startup);   // events before which a LISP run whose lisp_end never came is over (see LispRuns)
+        bool transparentOpen = false;   // a transparent command the person typed at a LISP's prompt is open: it and its answers are not the LISP's
+        var pendingClicks = new List<string>();   // ribbon clicks (not view-only) made while a LISP run waited; they go to the LISP step when one of its answers follows
         var ribbonAt = new Dictionary<int, Step>();   // event index of a step's first event (a click, a command, a LISP) -> the step; the owner of a script chain is found here
         int idx = -1;
         foreach (var e in list)
@@ -431,6 +446,7 @@ public static class Plan
             idx++;
             var type = Str(e, "type");
             var t = Num(e, "t");
+            if (lispDepth > 0 && lispEnds.Contains(idx)) { lispDepth = 0; inLisp = false; pendingClicks.Clear(); if (transparentOpen) { transparentOpen = false; depth = 0; } if (lispStep != null) { lispStep.EndT = t; lispStep = null; } }
             if (startup.Contains(Num(e, "n"))) continue;
             if (windowless.Contains(idx)) continue;   // a modal state with no dialog window (AutoCAD's main window in front): not a dialog step, the prompts around it stay the command's
             if (chains.TryGetValue(idx, out var chainRibbon) && ribbonAt.TryGetValue(chainRibbon, out var ownerStep))
@@ -484,6 +500,7 @@ public static class Plan
                     };
                     steps.Add(cur);
                     ribbonAt[idx] = cur;
+                    if (lispDepth > 0 && lispStep != null && !LispRuns.IsViewOnlyClick(cur.Macro)) pendingClicks.Add(LispRuns.ClickLabel(cur.Tab, cur.Panel, text));   // the replay does this click after the LISP's answers
                     break;
                 }
                 case "statusbar_click":
@@ -499,7 +516,9 @@ public static class Plan
                 {
                     var cmd = Str(e, "command") ?? "?";
                     if (Retrace.Engine.Recordings.OwnCommands.IsOwnCommand(cmd)) { if (depth++ == 0) cur = null; break; }   // the tool's own command is never a step; its prompts belong to none (RecordingSession does the same)
-                    if (depth++ > 0) break; // nested / transparent: part of the running step
+                    // a transparent command the person typed at the prompt of a LISP that waits (the recorder says so: CMDACTIVE bit 2): it and its answers are not the LISP's, the replay leaves them out (a view change)
+                    if (depth == 0 && lispDepth > 0 && LispRuns.IsTransparent(e) && cur != null && Str(e, "origin") is not ("ribbon" or "palette" or "statusbar" or "dialog")) { depth++; transparentOpen = true; (LispRuns.IsViewCommand(cmd) ? cur.TransparentCommands : cur.TransparentOther).Add(cmd); break; }
+                    if (depth++ > 0 || lispDepth > 0) break; // nested / transparent, or run by a LISP: part of the running step (the LISP types it itself)
                     // a command the OK of a dialog a status bar click opened started (origin "dialog"): the dialog step replays it, so it is no step of its own (its answers go nowhere: the OK sent them)
                     if (Str(e, "origin") == "dialog" && steps.Count > 0 && steps[^1].Kind == "dialog") { steps[^1].StartsCommand = cmd; cur = new Step { Kind = "command", T = t, Command = cmd }; break; }
                     // a command a click on the status bar started (origin "statusbar"): it and its answers belong to that step, as a palette button's do
@@ -512,30 +531,58 @@ public static class Plan
                         break;
                     }
                     // older recorders tagged commands of macro-less (built-in) buttons "typed/other": a command within 1 s is the click's
-                    if (cur is { Kind: "ribbon", Command: null, ChainClick: false } && (Str(e, "origin") == "ribbon" || (cur.Macro == null && t - cur.T <= 1000))) { cur.Command = cmd; break; }
+                    if (cur is { Kind: "ribbon", Command: null, ChainClick: false } && ClickTakesCommand(cur.LispClick, Str(e, "origin"), cur.Macro == null, t - cur.T)) { cur.Command = cmd; break; }
                     cur = new Step { Kind = "command", T = t, Command = cmd, Origin = Str(e, "origin"), Script = Bool(e, "script"), Title = $"Type command {cmd}" };
                     steps.Add(cur);
                     break;
                 }
                 case "cmd_end" or "cmd_cancel" or "cmd_fail":
-                    if (depth > 0 && --depth == 0 && cur is { Kind: "command" or "ribbon" or "statusbar" }) cur.EndT = t;
+                    if (depth > 0 && --depth == 0)
+                    {
+                        if (transparentOpen) { transparentOpen = false; break; }
+                        if (cur is { Kind: "command" or "ribbon" or "statusbar" }) cur.EndT = t;
+                    }
                     break;
                 case "lisp_end" or "lisp_cancel":
-                    inLisp = false;
-                    if (lispStep != null) { lispStep.EndT = t; lispStep = null; }
+                    if (lispDepth > 0) lispDepth--;
+                    inLisp = lispDepth > 0;
+                    if (lispDepth == 0 && transparentOpen) { transparentOpen = false; depth = 0; }   // a transparent command whose end never came is over with the run
+                    if (lispDepth == 0) pendingClicks.Clear();
+                    if (lispDepth == 0 && lispStep != null) { lispStep.EndT = t; lispStep = null; }
                     break;
                 case "lisp_start":
                     inLisp = true;
+                    bool scripted = lispDepth == 0 && LispRunsScript(list, idx);
+                    if (!scripted && lispDepth == 0 && cur is { Kind: "ribbon", LispClick: true } later && ClickTakesLaterLisp(true, steps.Count > 0 && ReferenceEquals(steps[^1], later), depth, lispDepth, t - later.T, later.Macro, Str(e, "firstLine")))
+                    {
+                        lispDepth = 1; lispStep = later;   // the macro's own call of the function it loaded
+                        break;
+                    }   // runs a SCRIPT: as before (the chain code owns it, or it stays split)
+                    if (lispDepth > 0) { lispDepth++; break; }   // a LISP inside a LISP: part of it
+                    // a LISP the click of a ribbon button started (nothing between the two but noise): part of the click, not a step of its own
+                    if (!scripted && cur is { Kind: "ribbon" } clickOwner && ClickTakesLisp(true, steps.Count > 0 && ReferenceEquals(steps[^1], clickOwner), clickOwner.Command != null, clickOwner.LispClick, clickOwner.ChainClick, t - clickOwner.T, depth, clickOwner.Macro, Str(e, "firstLine")))
+                    {
+                        clickOwner.LispClick = true; clickOwner.Lisp = Str(e, "firstLine"); clickOwner.ChainFromT = t;
+                        lispStep = clickOwner; lispDepth = 1;
+                        break;
+                    }
                     cur = lispStep = new Step { Kind = "lisp", T = t, Lisp = Str(e, "firstLine"), Origin = "typed/other", Script = Bool(e, "script"), Title = $"Run LISP {Str(e, "firstLine")}" };
                     steps.Add(cur);
+                    if (depth == 0 && !scripted) lispDepth = 1;   // a LISP typed while a command waits is an expression of that command, not a run of its own
                     break;
                 case "prompt":
                 {
                     // Outside any command or LISP: a prompt of our own commands (older sessions recorded the checkpoint note).
                     if (cur == null || (depth == 0 && !inLisp)) break;
+                    if (transparentOpen) break;   // the transparent command's own prompts
                     // Free input at a prompt that also takes keywords (CIRCLE's "radius or [Diameter]" given 10) comes back as a
                     // Keyword result; AutoCAD then re-asks the same message as a different kind. The typed text already answers it.
-                    AddAnswer(cur, e, staleViews);
+                    // what a LISP asks of the program itself (the prompts of the commands it runs with its own input) is not the person's: only the answers flagged as a person's belong to the step
+                    if (lispDepth > 0 && hasInputFlags && Bool(e, "input") != true) break;
+                    var answerStep = lispDepth > 0 && lispStep != null ? lispStep : cur;
+                    int answersBefore = answerStep.Answers.Count;
+                    AddAnswer(answerStep, e, staleViews);
+                    if (lispDepth > 0 && lispStep != null && pendingClicks.Count > 0 && answerStep.Answers.Count > answersBefore) { foreach (var pc in pendingClicks) if (!answerStep.ClickedBetween.Contains(pc)) answerStep.ClickedBetween.Add(pc); pendingClicks.Clear(); }   // a click elsewhere while the LISP waits (a ribbon Zoom) makes its own step, but the person's answer is still the LISP's
                     break;
                 }
                 case "modal_enter":
@@ -706,10 +753,86 @@ public static class Plan
         }
         DropInputNoise(steps.Select(s => s.Answers)); // first: in mouse recordings the inner prompt may hold the click flag
         DropNested(steps.Select(s => s.Answers));
+        // a click whose LISP asked nothing of a person: the replay clicks the button and lets its LISP run (the chain click's way); with answers it types the macro and the answers (they come after the form)
+        foreach (var lc in steps)
+            if (lc is { LispClick: true, ChainClick: false } && lc.Answers.All(a => a.Input == false) && !lc.HadDialog && lc.Command == null) { lc.Answers.Clear(); lc.ChainClick = true; }   // answers flagged as nobody's: the LISP gave them itself
         return steps;
     }
 
     // ---- turning recorded answers into command-line input ------------------------------------
+
+    /// <summary>Longest time (ms) between a ribbon click and the `lisp_start` it is said to have started.</summary>
+    public const long LispClickMs = 1000;
+
+    /// <summary>Whether the LISP that starts at event <paramref name="at"/> starts a SCRIPT file (before its `lisp_end`). What a script runs comes later and is the business of <see cref="ScriptChain"/> (a click whose chain it
+    /// owns) or, when that refuses it, of the steps as they are: such a LISP is not made part of the step that started it.</summary>
+    public static bool LispRunsScript(IReadOnlyList<JsonElement> list, int at)
+    {
+        int depth = 0;
+        for (int k = at; k < list.Count; k++)
+        {
+            var ty = Str(list[k], "type");
+            if (ty == "lisp_start") depth++;
+            else if (ty is "lisp_end" or "lisp_cancel") { if (--depth <= 0) return false; }
+            else if (ty == "cmd_start" && string.Equals(Str(list[k], "command"), "SCRIPT", StringComparison.OrdinalIgnoreCase)) return true;
+        }
+        return false;
+    }
+
+    /// <summary>The one predicate of both builders (Plan.Build and RecordingSession): the LISP that starts now is part of the ribbon click <paramref name="isRibbon"/> that is the last step, when the click has no command and no
+    /// LISP yet, nothing but this LISP follows it within <see cref="LispClickMs"/>, no command is running, and the button can have started it (<see cref="IsLispMacro"/>).</summary>
+    public static bool ClickTakesLisp(bool isRibbon, bool isLastStep, bool hasCommand, bool hasLisp, bool chain, long sinceClickMs, int commandDepth, string? macro, string? firstLine) =>
+        isRibbon && isLastStep && !hasCommand && !hasLisp && !chain && commandDepth == 0 && sinceClickMs <= LispClickMs && IsLispMacro(macro, firstLine);
+
+    /// <summary>A command that starts after a click that already took a LISP is the click's own only when the recorder named the macro as its origin (`ribbon`); within a second of the click is no longer enough (a person typed it).</summary>
+    public static bool ClickTakesCommand(bool lispClick, string? origin, bool macroLess, long sinceClickMs) => lispClick ? origin == "ribbon" : (origin == "ribbon" || (macroLess && sinceClickMs <= 1000));
+
+    static readonly System.Text.RegularExpressions.Regex CCall = Rx.Create(@"^\(\s*[Cc]:([A-Za-z0-9_\-]+)\s*\)$", System.Text.RegularExpressions.RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1));
+
+    /// <summary>A CUI macro that loads a function and then calls it (`^C^C(if (not c:foo) (load "foo"));foo;`) runs two LISP expressions: the second, `(C:FOO)`, is the macro's own call of what it names. The click that already took
+    /// the first one takes this one too when it follows within <see cref="LispClickMs"/> of the click, with no command running and no LISP open, and the macro names the command.</summary>
+    public static bool ClickTakesLaterLisp(bool isLispClick, bool isLastStep, int commandDepth, int lispDepth, long sinceClickMs, string? macro, string? firstLine)
+    {
+        if (!isLispClick || !isLastStep || commandDepth != 0 || lispDepth != 0 || sinceClickMs > LispClickMs || string.IsNullOrWhiteSpace(macro) || firstLine == null) return false;
+        var m = CCall.Match(firstLine.Trim());
+        return m.Success && macro.Contains(m.Groups[1].Value, StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>What a CUI macro runs, one entry per `;`-separated piece: its first word (control codes `^C` `^P`, the repeat star and a leading `_` or `.` taken off; what follows on the piece is the command's arguments) and whether a
+    /// LISP expression (`(`) came in the pieces before it.</summary>
+    public static IEnumerable<(string Word, bool AfterLisp)> MacroCommands(string? macro)
+    {
+        if (string.IsNullOrWhiteSpace(macro)) yield break;
+        var m = macro.Replace("^C", " ", StringComparison.OrdinalIgnoreCase).Replace("^P", " ", StringComparison.OrdinalIgnoreCase).Replace("^M", ";", StringComparison.OrdinalIgnoreCase);
+        bool lisp = false;
+        foreach (var piece in m.Split(new[] { ';', '\r', '\n' }))
+        {
+            var first = piece.Split(new[] { ' ', '\t', '\\' }, StringSplitOptions.RemoveEmptyEntries).Select(w => w.TrimStart('*', '_', '.')).FirstOrDefault(w => w.Length > 0);
+            if (!string.IsNullOrEmpty(first)) yield return (first, lisp);
+            if (piece.Contains('(')) lisp = true;
+        }
+    }
+
+    /// <summary>The macro starts the LISP function a `(C:NAME)` first line calls: the name is the macro's first command (`^C^CFOO`, `^C^C_foo`, `^C^C.FOO 5`, `^C^CFOO;BAR`), or a later command that follows a LISP expression
+    /// (the load-then-call form `^C^C(load "foo");foo;`). A name among the arguments (`^C^C_-INSERT FOO \`) or after another command is not the macro's call.</summary>
+    public static bool MacroNamesFunction(string? macro, string? firstLine)
+    {
+        if (string.IsNullOrWhiteSpace(macro) || string.IsNullOrWhiteSpace(firstLine)) return false;
+        var m = CCall.Match(firstLine.Trim());
+        if (!m.Success) return false;
+        bool first = true;
+        foreach (var (word, afterLisp) in MacroCommands(macro))
+        {
+            if (string.Equals(word, m.Groups[1].Value, StringComparison.OrdinalIgnoreCase) && (first || afterLisp)) return true;
+            first = false;
+        }
+        return false;
+    }
+
+    /// <summary>Whether a button with this macro can have started a LISP whose first line is <paramref name="firstLine"/>: a button with no macro (a LISP call a program makes), a macro that holds a LISP call (`(`), one that holds
+    /// the expression itself, or one that names the command of the `c:` function the LISP calls (<see cref="MacroNamesFunction"/>). A macro with no parenthesis that names another command (`^C^C_LINE`) starts a command, and a LISP
+    /// that runs after it is another matter. The one predicate of the plan, the document and the live count.</summary>
+    public static bool IsLispMacro(string? macro, string? firstLine) => string.IsNullOrWhiteSpace(macro) || macro.Contains('(') || (!string.IsNullOrWhiteSpace(firstLine) && macro.Contains(firstLine.Trim())) || MacroNamesFunction(macro, firstLine);
 
     static string Inv(double d) => d.ToString("0.############", CultureInfo.InvariantCulture);
 
@@ -785,7 +908,7 @@ public static class Plan
         {
             var m = MacroToInput(s.Macro);
             if (m == null && s.Command != null) m = "_" + s.Command;
-            if (m == null && s.ChainClick && !string.IsNullOrWhiteSpace(s.Lisp)) m = s.Lisp;   // a click whose LISP was absorbed: the form the old separate lisp step typed
+            if (m == null && (s.ChainClick || s.LispClick) && !string.IsNullOrWhiteSpace(s.Lisp)) m = s.Lisp;   // a click whose LISP was absorbed: the form the old separate lisp step typed
             return m == null ? null : m + "\n";
         }
         if (s.Kind == "command") return "_" + s.Command + "\n";
@@ -835,12 +958,17 @@ public static class Plan
         return words.Count == 0 ? null : (new string('\u0003', n), words);
     }
 
+    /// <summary>The note a replay and the plan carry on a LISP step whose answers a non-view ribbon click lay between (see <see cref="Step.ClickedBetween"/>); null when there is none.</summary>
+    public static string? ClickedBetweenNote(Step s) => LispRuns.ClickedBetweenNote(s.ClickedBetween, c => "\"" + c + "\"");
+
     /// <summary>Why a step cannot be replayed as recorded, or null; the step is then not typed (typing it would put text where it does not belong).
     /// 1. A SETVAR with nothing that names the variable: the first answer is not a value prompt in English, and the step has no more than that one
     ///    answer (a recorded name prompt, in any language, comes first and then the value) and the macro does not type the name.
     /// 2. A string answer with a space in a step that cannot be sent as a `(command ...)` call (see <see cref="CommandCallStart"/>).</summary>
     public static string? Problem(Step s)
     {
+        if (s.TransparentOther.Count > 0)
+            return $"While the LISP waited, a transparent command was typed ({string.Join(", ", s.TransparentOther.Select(c => "'" + c.ToUpperInvariant()))}). It can change what the LISP draws or is given, and the replay cannot give it at the LISP's prompt. Do this step by hand.";
         if (s.InlineStatusClicks.Count > 0)
             return $"During this step a status bar item was clicked ({string.Join("; ", s.InlineStatusClicks)}), and the replay cannot click on the status bar in the middle of a running command. Do this step by hand.";
         var eff = SelectionReplay.Effective(s.Answers);

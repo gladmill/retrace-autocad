@@ -330,7 +330,7 @@ sealed class Replayer
         _promptUnhook.Clear();
     }
 
-    void OnLispStart(object? s, LispWillStartEventArgs e) { _rz.Start(s as Document ?? _doc); _lispRunning++; if (_clicked is { ChainClick: true }) { _pendingStart = false; _clicked = null; } }   // a LISP started: the click did something (its LISP may run for a while, and runs commands later)
+    void OnLispStart(object? s, LispWillStartEventArgs e) { _rz.Start(s as Document ?? _doc); _lispRunning++; if (_clicked is { ChainClick: true } or { LispClick: true }) { _pendingStart = false; _clicked = null; } }   // a LISP started: the click did something (its LISP may run for a while, and runs commands later)
 
     /// <summary>The drawing being replayed in is closing: AutoCAD Electrical closes an untouched new drawing when it opens a project drawing or
     /// switches projects. Unhooked now; the next tick goes on in the active drawing (<see cref="_docGone"/>).</summary>
@@ -875,7 +875,9 @@ sealed class Replayer
 
         if (!Execute(s)) return;
         _tdoc?.AfterStep(_i, s, _result);   // Tdoc: a checkpoint's result goes into the manifest
-        _result.Steps.Add(new StepResult { Index = _i + 1, Kind = s.Kind, Title = s.Title });
+        var betweenNote = Plan.ClickedBetweenNote(s);   // a click the person made between the LISP's answers is done after them: a FAIL that depends on it points here
+        if (betweenNote != null) { _warnings.Add($"step {_i + 1}: {betweenNote}"); Say($"\n  Note: {betweenNote}\n"); }
+        _result.Steps.Add(new StepResult { Index = _i + 1, Kind = s.Kind, Title = s.Title, Message = betweenNote });
         _i++;
         _shown = false;
         if (_notBefore < DateTime.Now.AddMilliseconds(400)) _notBefore = DateTime.Now.AddMilliseconds(400);
@@ -1709,7 +1711,7 @@ sealed class Replayer
         {
             _clickDeliveryStep = s;
             if (ChainDelivery.Unsafe(afterClick) is { } clickWhy)   // the replay cannot type them: a person gives them (as after a dialog)
-                _clickUnsafe = $"the script \"{ReplayRules.ButtonName(s)}\" started asks for input a person gave while recording ({string.Join("; ", afterClick.Select(ReplayRules.AnswerText))}), which the replay cannot type ({clickWhy}); give it, then press Next step";
+                _clickUnsafe = $"the script \"{ReplayRules.ButtonName(s)}\" started asks for input a person gave while recording ({string.Join("; ", afterClick.Select(ReplayRules.GivenText))}), which the replay cannot type ({clickWhy}); give it, then press Next step";
             else _clickDelivery = new ChainDelivery(afterClick, DateTime.Now);
         }
         _chainPausedFor = _chainWaitFor = -1; _chainPausing = false; _delivery = null; _deliveryFor = -1;

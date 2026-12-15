@@ -39,6 +39,69 @@ sealed class ShotService
     /// <summary>Step pictures get a green rectangle and arrow where the click was (setting <c>testDocArrows</c>): drawn into the saved image, never captured from the live overlay.</summary>
     public bool Arrows { get => _arrows; set { _arrows = value; _clicks.Clear(); _rects.Clear(); _boxOnly.Clear(); } }
 
+    // ---- green arrows at the clicks in the drawing (setting drawingClickArrows) --------------------------------------------------
+    readonly List<Core.DrawingPick> _picks = new();                                        // picks noted by the recorder that no picture has shown yet (UI thread)
+    readonly Dictionary<int, (string? Key, List<(int X, int Y)> Tips)> _pickShown = new();   // event n -> the spots its picture showed, for a retake of that picture
+    bool _pickArrows;
+
+    /// <summary>The pictures that show the drawing after a mouse click in it get a green arrow ending on the picked spot (setting <c>drawingClickArrows</c>), drawn into the saved image. Independent of <see cref="Arrows"/>.</summary>
+    public bool PickArrows { get => _pickArrows; set { _pickArrows = value; _picks.Clear(); _pickShown.Clear(); } }
+
+    /// <summary>The view key now (the system variables that describe the view), asked when a picture with picks is taken (UI thread, timer or idle context). Null when unreadable.</summary>
+    public Func<string?>? NowViewKey { get; set; }
+
+    /// <summary>The active viewport's view now, asked only when the view changed since a pick and the pick has a world point.</summary>
+    public Func<Core.ViewSpec?>? NowView { get; set; }
+
+    /// <summary>A mouse click in the drawing answered the prompt of event <paramref name="pick"/>.N: the pictures taken for that event or a later one show an arrow on it (data only, no AutoCAD call).</summary>
+    public void NotePick(Core.DrawingPick pick) { if (_pickArrows && _enabled && pick.N > 0) _picks.Add(pick); }
+
+    /// <summary>A command started with event <paramref name="n"/>: a pick that no picture showed belongs to the command before it, whose pictures are over. Dropped.</summary>
+    public void DropPicksBefore(int n) { if (_picks.Count > 0) Core.DrawingPicks.DropBefore(_picks, n); }
+
+    /// <summary>The spots (screen points, in the order picked) the picture of event <paramref name="n"/> / <paramref name="kind"/> of the screen rectangle <paramref name="src"/> shows an arrow for; a pick that cannot be
+    /// placed on it gets one log line and no arrow. Takes the picks it shows out of the list. Null when there are none.</summary>
+    List<(int X, int Y)>? PickSpotsFor(int n, string kind, Core.PxRect src, bool retake)
+    {
+        if (!_pickArrows) return null;
+        string? key = null;
+        try { key = NowViewKey?.Invoke(); } catch (Exception ex) { Log.Error("pick view key", ex); }
+        if (retake) return _pickShown.TryGetValue(n, out var c) ? Core.DrawingPicks.RetakeSpots(c.Key, c.Tips, key) : null;   // the same picture again: the same arrows, only while the view is still the one they were placed in
+        var shown = Core.DrawingPicks.Shown(_picks, n, kind);
+        if (shown.Count == 0) return null;
+        foreach (var p in shown) _picks.Remove(p);
+        var tips = new List<(int X, int Y)>();
+        foreach (var p in shown)
+        {
+            try
+            {
+                var v = Core.DrawingPicks.Decide(p, src, key, () => { try { return NowView?.Invoke(); } catch (Exception ex) { Log.Error("pick view", ex); return null; } }, p.Window == IntPtr.Zero ? null : ClientRect(p.Window));
+                if (v.X is { } x && v.Y is { } y) tips.Add((x, y));
+                else Log.Info($"shot {n}: green arrow for the click of event {p.N} left out: {v.Why}");
+            }
+            catch (Exception ex) { Log.Error($"shot {n} pick {p.N}", ex); }
+        }
+        if (tips.Count > 0) _pickShown[n] = (key, tips);
+        return tips.Count > 0 ? tips : null;
+    }
+
+    /// <summary>The client rectangle of a window in logical screen coordinates; null when it is gone or empty.</summary>
+    static Core.PxRect? ClientRect(IntPtr hwnd)
+    {
+        try
+        {
+            if (!Native.Exists(hwnd) || !GetClientRect(hwnd, out var r) || r.Width <= 0 || r.Height <= 0) return null;
+            var p = new POINT { X = r.Left, Y = r.Top };
+            if (!ClientToScreen(hwnd, ref p)) return null;
+            return new Core.PxRect(p.X, p.Y, p.X + r.Width, p.Y + r.Height);
+        }
+        catch (Exception ex) { Log.Error("client rect", ex); return null; }
+    }
+    [StructLayout(LayoutKind.Sequential)] struct POINT { public int X, Y; }
+    [StructLayout(LayoutKind.Sequential)] struct CRECT { public int Left, Top, Right, Bottom; public int Width => Right - Left; public int Height => Bottom - Top; }
+    [DllImport("user32.dll")] static extern bool GetClientRect(IntPtr hwnd, out CRECT r);
+    [DllImport("user32.dll")] static extern bool ClientToScreen(IntPtr hwnd, ref POINT p);
+
     /// <summary>The palette that opened during the command whose end picture is event <paramref name="n"/>, or null (asked when that picture is taken: the palette must be on screen then). Set by the recorder; the
     /// reason for "none" is its to log.</summary>
     public Func<int, Core.PaletteOpened?>? OpenedProbe { get; set; }
@@ -278,7 +341,7 @@ sealed class ShotService
         _tasks.Clear();
         _afterTaken.Clear();
         _clicks.Clear(); _rects.Clear(); _suppressed.Clear(); _deferred.Clear(); _fallback.Clear(); _held.Clear(); _boxOnly.Clear(); _opened.Clear(); _openedState.Clear(); _extra.Clear();
-        _gate.Clear(); _heldKind.Clear(); _endWrite.Clear();
+        _gate.Clear(); _heldKind.Clear(); _endWrite.Clear(); _picks.Clear(); _pickShown.Clear();
         _sessionPath = sessionPath;
         _folder = Path.Combine(Path.GetDirectoryName(sessionPath) ?? "", ShotNaming.FolderFor(sessionPath));
         _enabled = enabled;
@@ -504,6 +567,8 @@ sealed class ShotService
         var (nw, nh) = what == "window" ? ShotImage.FitSize(w, h) : (w, h);
         var (box, arrow) = MarksFor(n, new Core.PxRect(b.Left, b.Top, b.Right, b.Bottom), nw, nh);   // logical rectangle: the pixels are physical (ScreenSpace)
         var extra = ExtraFor(n, new Core.PxRect(b.Left, b.Top, b.Right, b.Bottom), nw, nh);
+        var spotSrc = new Core.PxRect(b.Left, b.Top, b.Right, b.Bottom);
+        var spots = what == "window" && hwnd == _main ? PickSpotsFor(n, kind, spotSrc, retake) : null;   // clicks in the drawing this picture shows
         Action work = () =>
         {
             bool ok = false;
@@ -512,9 +577,11 @@ sealed class ShotService
                 Directory.CreateDirectory(Path.GetDirectoryName(path)!);
                 var data = nw == w && nh == h ? px : ShotImage.Scale(px, w, h, nw, nh);
                 var a = arrow?.Invoke(data);   // decided on the picture as it is, before the frame is drawn on it
+                var pickArrows = spots == null ? null : Core.DrawingPicks.Arrows(spots, spotSrc, nw, nh, data);
                 if (extra is { } ex) Annotate.Draw(data, nw, nh, new[] { ex });
                 if (box is { } bx) Annotate.Draw(data, nw, nh, new[] { bx });
                 if (a is { } al) Annotate.DrawArrow(data, nw, nh, al);
+                if (pickArrows != null) foreach (var pa in pickArrows) Annotate.DrawArrow(data, nw, nh, pa);
                 Png.Write(path, nw, nh, data);
                 ok = true;
             }
@@ -544,7 +611,7 @@ sealed class ShotService
 
     public void End()
     {
-        _clicks.Clear(); _rects.Clear(); _suppressed.Clear(); _deferred.Clear(); _fallback.Clear(); _held.Clear(); _boxOnly.Clear();
+        _clicks.Clear(); _rects.Clear(); _suppressed.Clear(); _deferred.Clear(); _fallback.Clear(); _held.Clear(); _boxOnly.Clear(); _picks.Clear(); _pickShown.Clear();
         _sched.Clear();
         _enabled = false;
         _onShot = (_, _, _) => { };

@@ -252,6 +252,8 @@ public static class TdocPlan
                 }
                 return "select the objects and press Enter";
         }
+        if (a.Kind is "distance" or "angle" && a.Value is { ValueKind: System.Text.Json.JsonValueKind.Number } num
+            && Engine.Emit.PickWording.Action(a.Kind, num.GetDouble(), a.By, a.Picks) is { } picked) return picked;   // given by points: say what the person did; the replay still types the number
         List<string>? lines;
         try { lines = Plan.TypedLines(a); }
         catch (Exception ex) when (ex is InvalidOperationException or FormatException or JsonException) { return null; }
