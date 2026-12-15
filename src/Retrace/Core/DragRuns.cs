@@ -35,6 +35,9 @@ public static class DragRuns
     /// The list has the same length as <paramref name="events"/>. A recording without a drag episode comes back unchanged (same elements).</summary>
     public static List<JsonElement> Collapse(IReadOnlyList<JsonElement> events)
     {
+        // a selection result nobody asked for (a program's query) is no event at all: dropped first, so it neither breaks an episode nor claims an answer
+        var queries = SelectionNoise.Find(events);
+        if (queries.Count > 0) events = events.Select((e, i) => queries.Contains(i) ? QueryStub(e) : e).ToList();
         var result = new List<JsonElement>(events);
         bool knowsDrag = events.Any(e => Plan.Str(e, "type") == "prompt" && e.TryGetProperty("drag", out _));   // written by a recorder that tells samples apart: nothing is guessed
         var run = new List<int>();
@@ -137,6 +140,13 @@ public static class DragRuns
     {
         if (dropped != null) foreach (var i in dropped) result[i] = Stub(ev[i]);
         if (promote is { } p) result[p] = With(ev[p]);
+    }
+
+    /// <summary>The stub of a selection query: the same, with the `input` flag the recorder wrote, so <see cref="Plan.HasInputFlags"/> still sees that the recording has flags.</summary>
+    static JsonElement QueryStub(JsonElement e)
+    {
+        using var doc = JsonDocument.Parse($"{{\"t\":{Plan.Num(e, "t")},\"n\":{Plan.Num(e, "n")},\"type\":\"{DroppedType}\",\"input\":false}}");
+        return doc.RootElement.Clone();
     }
 
     static JsonElement Stub(JsonElement e)

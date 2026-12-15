@@ -98,7 +98,8 @@ public sealed class RetraceApp : IExtensionApplication
     [CommandMethod("RETRACERIBBON")] public static void RestoreRibbon() => Run("RETRACERIBBON", () => Commands.Print(RibbonInstaller.RestoreFromCommand()));
     [CommandMethod("RETRACETAB")] public static void ToggleTab() => Run("RETRACETAB", () => Commands.Print(RibbonInstaller.SetTab("Toggle", "RETRACETAB")));
     [CommandMethod("-RETRACETAB")] public static void ToggleTabCommandLine() => Run("-RETRACETAB", Commands.Instance.TabCommandLine);
-    [CommandMethod("RETRACEFOLDER")] public static void Folder() => Run("RETRACEFOLDER", Commands.Instance.Folder);
+    [CommandMethod("RETRACEFOLDER")] public static void Folder() => Run("RETRACEFOLDER", () => Commands.Instance.Folder(false));
+    [CommandMethod("-RETRACEFOLDER")] public static void FolderCommandLine() => Run("-RETRACEFOLDER", () => Commands.Instance.Folder(true));
     [CommandMethod("RETRACECAPTUREDCL", CommandFlags.Session)] public static void CaptureDcl() => Run("RETRACECAPTUREDCL", DclCapture.Run);
     [CommandMethod("RETRACECAPTURERIBBON")] public static void CaptureRibbon() => Run("RETRACECAPTURERIBBON", RibbonCapture.Run);
 

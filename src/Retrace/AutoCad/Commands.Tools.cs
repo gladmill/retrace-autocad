@@ -532,6 +532,9 @@ public sealed partial class Commands
                 var tdArrows = Ask.Keywords(ed, new PromptKeywordOptions($"\nDraw a green rectangle and arrow at each click in the test document pictures (testDocArrows) [Yes/No] <{(s.TestDocArrows ? "Yes" : "No")}>: ", "Yes No") { AllowNone = true });
                 if (tdArrows.Status == PromptStatus.Cancel) return;
                 n.TestDocArrows = tdArrows.Status == PromptStatus.OK ? tdArrows.StringResult == "Yes" : s.TestDocArrows;
+                var drArrows = Ask.Keywords(ed, new PromptKeywordOptions($"\nDraw a green arrow at each click in the drawing in the test document pictures (drawingClickArrows) [Yes/No] <{(s.DrawingClickArrows ? "Yes" : "No")}>: ", "Yes No") { AllowNone = true });
+                if (drArrows.Status == PromptStatus.Cancel) return;
+                n.DrawingClickArrows = drArrows.Status == PromptStatus.OK ? drArrows.StringResult == "Yes" : s.DrawingClickArrows;
                 var sm = Ask.String(ed, $"\nPictures of the test and training documents (screenshotMode): smart or classic <{s.ScreenshotMode}>: ");
                 if (sm.Status == PromptStatus.Cancel) return;
                 var smt = (sm.StringResult ?? "").Trim();
@@ -634,6 +637,7 @@ public sealed partial class Commands
                $"  SDI discard      : {(s.SdiDiscardChanges ? "on (a test started under SDI throws away the unsaved changes of the open drawing)" : "off (a test refuses to start over a drawing with unsaved changes)")}\n" +
                $"  Click arrows     : {(s.ShowClickArrows ? "on" : "off")} (a green arrow at each click of a replay, and in Tdoc pictures)\n" +
                $"  Test doc arrows  : {(s.TestDocArrows ? "on" : "off")} (a green rectangle and arrow at each click in the pictures of steps.md, made while recording)\n" +
+               $"  Drawing arrows   : {(s.DrawingClickArrows ? "on" : "off")} (a green arrow at each mouse click in the drawing in the pictures of steps.md, made while recording)\n" +
                $"  Screenshot mode  : {s.ScreenshotMode} (smart, the default: zoom on what was clicked, 1:1 crops; classic: one picture of the whole AutoCAD window per step; in the test and training documents)\n" +
                $"  Post-test zoom   : {s.PostTestZoom} (none, extents, lastEntity: the model-space view after a replayed test's last step, before the end-of-test pictures)\n" +
                $"  Record zoom      : {s.RecordZoom} (none, extents, lastEntity: the model-space view after each command that creates objects, while recording and replaying)\n" +
@@ -902,10 +906,13 @@ public sealed partial class Commands
         catch (Exception ex) { Log.Error("-RETRACETAB", ex); ed.WriteMessage($"\n-RETRACETAB failed: {ex.Message}\n"); }
     }
 
-    /// <summary>RETRACEFOLDER [Root/Tests/Captures/Docs]: opens one of Retrace's folders in Explorer (asks when the keyword was not typed).</summary>
-    public void Folder()
+    /// <summary>RETRACEFOLDER [Root/Tests/Captures/Docs]: opens one of Retrace's folders in Explorer (asks when the keyword was not typed, in the style the setting
+    /// promptStyle says). <paramref name="commandLine"/>: -RETRACEFOLDER, the form the ribbon's Tests, Captures and Docs buttons type with their keyword; it always reads the keyword
+    /// from the command line, because a window would never read the keyword the macro typed (it would stay in the input and run as an unknown command).</summary>
+    public void Folder(bool commandLine = false)
     {
         var ed = Ed; if (ed == null) return;
+        using var cl = commandLine ? Ask.CommandLineOnly() : null;
         try
         {
             var k = new PromptKeywordOptions("\nFolder to open [Root/Tests/Captures/Docs] <Tests>: ", "Root Tests Captures Docs") { AllowNone = true };

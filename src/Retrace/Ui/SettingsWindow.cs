@@ -59,6 +59,7 @@ sealed class SettingsWindow : Window
     readonly CheckBox _tdocFront = new() { Content = "Bring the step's windows to the front before each picture", Margin = new Thickness(0, 4, 0, 0), ToolTip = "AutoCAD, the dialog being filled and the palette are put on top (a dialog that is off screen is moved onto it), and Retrace's own replay window stays out of the picture." };
     readonly CheckBox _showClickArrows = new() { Content = "Draw a green arrow at each click while a test replays", Margin = new Thickness(0, 6, 0, 0), ToolTip = "A green arrow points at the control Retrace clicks or fills (buttons, fields, tabs, tree items). It also appears in step pictures and Tdoc pictures. Off: nothing is drawn." };
     readonly CheckBox _testDocArrows = new() { Content = "Draw a green rectangle and arrow at each click in the test document pictures", Margin = new Thickness(0, 6, 0, 0), ToolTip = "While recording: the pictures under the steps of steps.md show a green rectangle around what was clicked (ribbon button, tree or list item, button) and an arrow pointing at it. Off: the pictures are plain." };
+    readonly CheckBox _drawingArrows = new() { Content = "Draw a green arrow at each click in the drawing in the test document pictures", Margin = new Thickness(0, 6, 0, 0), ToolTip = "While recording: a picture under a step of steps.md that shows the drawing after a mouse click in it (a point, an object, a corner of a window selection) gets a green arrow ending on the clicked spot. When the spot cannot be placed on the picture, no arrow is drawn. Off: those pictures are plain." };
     readonly CheckBox _tdocAnnotate = new() { Content = "Draw green numbered boxes where the reader gives input", Margin = new Thickness(0, 4, 0, 0), ToolTip = "On the ribbon button, the command line, each dialog field that is filled and the button that closes the dialog. The legend under the picture says what each number is." };
     readonly TextBox _tdocDelay = new() { Width = 70, Padding = new Thickness(3), Margin = new Thickness(8, 0, 0, 0), ToolTip = "Milliseconds to wait before each picture and between steps, so tool tips are gone and dialogs are drawn. 0 to 10000." };
     readonly TextBox _suiteTimeout = new() { Width = 70, Padding = new Thickness(3), Margin = new Thickness(8, 0, 0, 0), ToolTip = "RETRACESUITE: a test step that runs longer than this many seconds is cancelled and the test is recorded as ERROR. 5 to 3600." };
@@ -147,6 +148,8 @@ sealed class SettingsWindow : Window
         root.Children.Add(_showClickArrows);
         _testDocArrows.IsChecked = current.TestDocArrows;
         root.Children.Add(_testDocArrows);
+        _drawingArrows.IsChecked = current.DrawingClickArrows;
+        root.Children.Add(_drawingArrows);
         _docx.IsChecked = current.ExportDocx;
         root.Children.Add(_docx);
         _xlsx.IsChecked = current.ExportXlsx;
@@ -456,6 +459,7 @@ sealed class SettingsWindow : Window
         _statusBoard.IsChecked = true;
         _showClickArrows.IsChecked = false;
         _testDocArrows.IsChecked = true;
+        _drawingArrows.IsChecked = true;
         _docx.IsChecked = false;
         _xlsx.IsChecked = false;
         _postZoom.SelectedIndex = 0;
@@ -496,7 +500,7 @@ sealed class SettingsWindow : Window
     string RawState() => SettingsClose.State(new object?[]
     {
         _rows.Select(r => r.Box.Text), _shots.IsChecked, _dialogValues.IsChecked, _autoFill.IsChecked, _review.IsChecked, _showUi.IsChecked, _sdiDiscard.IsChecked, _uiPrompts.IsChecked, _loadedCuix.IsChecked,
-        _captureRibbon.IsChecked, _allWorkspaces.IsChecked, _statusBoard.IsChecked, _showClickArrows.IsChecked, _testDocArrows.IsChecked, _docx.IsChecked, _xlsx.IsChecked,
+        _captureRibbon.IsChecked, _allWorkspaces.IsChecked, _statusBoard.IsChecked, _showClickArrows.IsChecked, _testDocArrows.IsChecked, _drawingArrows.IsChecked, _docx.IsChecked, _xlsx.IsChecked,
         _tdocFront.IsChecked, _tdocAnnotate.IsChecked, _tdocDelay.Text, _suiteTimeout.Text, _postZoom.SelectedIndex, _recordZoom.SelectedIndex, _shotMode.SelectedIndex, _tabPos.SelectedIndex, _startTab.SelectedIndex, _hideTab.IsChecked,
         _keyValue, _autoDetect.IsChecked, _checkModelSpace.IsChecked, _basicCheck.IsChecked, _basicItems.Select(b => b.Box.IsChecked), _behaviorBoxes.Select(b => b.Box.IsChecked),
         _recordBoxes.Select(b => b.Box.IsChecked), _sysAdd, _sysRemove,
@@ -548,6 +552,7 @@ sealed class SettingsWindow : Window
         s.StatusBoard = _statusBoard.IsChecked == true;
         s.ShowClickArrows = _showClickArrows.IsChecked == true;
         s.TestDocArrows = _testDocArrows.IsChecked == true;
+        s.DrawingClickArrows = _drawingArrows.IsChecked == true;
         s.ExportDocx = _docx.IsChecked == true;
         s.RecordZoom = _recordZoom.SelectedIndex >= 0 ? RecordZoomChoices[_recordZoom.SelectedIndex].Value : PostTestZoomModes.None;
         s.PostTestZoom = _postZoom.SelectedIndex >= 0 ? PostZoomChoices[_postZoom.SelectedIndex].Value : PostTestZoomModes.None;

@@ -76,6 +76,10 @@ public sealed class RetraceSettings
     /// a push button, a palette control). On by default; off draws nothing on those pictures. Separate from <see cref="ShowClickArrows"/>, which is the training document's (Tdoc) and the live replay arrow.</summary>
     [JsonPropertyName("testDocArrows")] public bool TestDocArrows { get; set; } = true;
 
+    /// <summary>The pictures of the test document (made while recording) that show the drawing after a mouse click in the drawing (a point, an object pick, the corners of a window selection) get a green arrow ending on the picked
+    /// spot, drawn into the saved image. On by default; off leaves those pictures plain. Its own switch: <see cref="TestDocArrows"/> (ribbon, dialog and palette clicks) does not turn it on or off, and the reverse.</summary>
+    [JsonPropertyName("drawingClickArrows")] public bool DrawingClickArrows { get; set; } = true;
+
     /// <summary>How the pictures of the test document (made while recording) and of the training document (Tdoc) are cropped: "smart" (the default: zoom on what was clicked: a ribbon click shows the
     /// button, its panel and the tab row, a palette click the whole palette with some surroundings, every picture a 1:1 crop; dialog pictures and pictures of the drawing stay as they are) or "classic" (one picture of the whole AutoCAD window per step, never a second close-up). See <see cref="SmartCrop"/>. A value in the file that is none of the spellings reads as "classic"; a file without the key gets the default. A recording whose header has no screenshotMode was made with classic (<see cref="SettingsHeader.ModeOf"/>).</summary>
     [JsonPropertyName("screenshotMode")] public string ScreenshotMode { get => _screenshotMode; set => _screenshotMode = ScreenshotModes.Normalize(value); }

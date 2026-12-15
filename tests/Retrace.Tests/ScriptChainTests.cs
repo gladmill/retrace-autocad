@@ -227,8 +227,10 @@ public class ScriptChainTests
             """{"t":1200,"n":14,"type":"cmd_end","command":"DRAWCHAINDLG"}""",
         };
         var steps = Build(lines);
-        Assert.Equal(new[] { "ribbon", "lisp", "command", "command" }, steps.Select(s => s.Kind));
-        Assert.All(steps, s => Assert.False(s.ChainClick));
+        // what the LISP runs (UCS) belongs to the click that started it; the command typed after the LISP ended is its own step
+        Assert.Equal(new[] { "ribbon", "command" }, steps.Select(s => s.Kind));
+        Assert.True(steps[0].LispClick);
+        Assert.Equal("DRAWCHAINDLG", steps[1].Command);
     }
 
     [Fact]

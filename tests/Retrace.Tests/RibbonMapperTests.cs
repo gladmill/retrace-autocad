@@ -682,12 +682,12 @@ public class RibbonMapperTests : IDisposable
         Assert.All(buttons, b =>
         {
             Assert.Equal((MapStatus.Mapped, "command parameter", "AutoCad/RetraceApp.cs", Lang.CSharp), (b.Status, b.FoundBy, b.Sources[0].Source.Short, b.Sources[0].Lang));
-            Assert.StartsWith("command RETRACE", b.Runs);
+            Assert.Matches("^command -?RETRACE", b.Runs);
         });
         var record = buttons.Single(b => b.Item == "Record");
         Assert.Equal(("command RETRACERECORD", "Retrace.AutoCad.RetraceApp.Record", "[CommandMethod]"), (record.Runs, record.Sources[0].Symbol, record.Sources[0].Entry));
-        // the folder buttons say which folder in the macro, not in the id: all three run RETRACEFOLDER
-        Assert.Equal(new[] { "command RETRACEFOLDER" }, buttons.Where(b => b.Item is "Tests" or "Captures" or "Docs").Select(b => b.Runs).Distinct());
+        // the folder buttons say which folder in the macro, not in the id: all three run -RETRACEFOLDER (the command-line form)
+        Assert.Equal(new[] { "command -RETRACEFOLDER" }, buttons.Where(b => b.Item is "Tests" or "Captures" or "Docs").Select(b => b.Runs).Distinct());
     }
 
     [Fact]

@@ -70,9 +70,9 @@ public static class RetraceTab
         var src = new RibbonPanelSource();
         src.Title = "Open";
         src.Items.Add(Button("RETRACEOPEN", "Open test", "opentest", "^C^C_RETRACEOPEN ", "Pick one of your recorded tests and open its steps, Word or Excel file, screenshots or results, or run it."));
-        src.Items.Add(Button("RETRACEFOLDER_TESTS", "Tests", "open", "^C^C_RETRACEFOLDER Tests ", "Open the tests folder: one folder per recorded test."));
-        src.Items.Add(Button("RETRACEFOLDER_CAPTURES", "Captures", "open", "^C^C_RETRACEFOLDER Captures ", "Open the folder with the dialog captures."));
-        src.Items.Add(Button("RETRACEFOLDER_DOCS", "Docs", "open", "^C^C_RETRACEFOLDER Docs ", "Open the folder the docs are written to."));
+        src.Items.Add(Button("RETRACEFOLDER_TESTS", "Tests", "open", "^C^C_-RETRACEFOLDER Tests ", "Open the tests folder: one folder per recorded test."));
+        src.Items.Add(Button("RETRACEFOLDER_CAPTURES", "Captures", "open", "^C^C_-RETRACEFOLDER Captures ", "Open the folder with the dialog captures."));
+        src.Items.Add(Button("RETRACEFOLDER_DOCS", "Docs", "open", "^C^C_-RETRACEFOLDER Docs ", "Open the folder the docs are written to."));
         return Wrap(src);
     }
 

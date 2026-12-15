@@ -79,6 +79,10 @@ public static class StepWording
         }
         sb.Append($"{n}. {line}\n");
         if (where != null) sb.Append($"\n   *{Md.Inline(where)}*\n\n");
+        if (st.Kind == "ribbon" && st.LispClick && !string.IsNullOrWhiteSpace(st.Lisp)) sb.Append("   - The button runs the LISP expression ").Append(Md.Code(st.Lisp)).Append('\n');
+        if (st.TransparentOther.Count > 0 && st.Kind is "ribbon" or "lisp") sb.Append("   - At the LISP's prompt the person typed the transparent command ").Append(string.Join(", ", st.TransparentOther.Select(c => Md.Code("'" + c.ToUpperInvariant())))).Append(". It can change what the LISP draws or is given: a replay stops at this step for a person to do it there.\n");
+        if (st.ClickedBetween.Count > 0 && st.Kind is "ribbon" or "lisp") sb.Append("   - ").Append(Retrace.Core.LispRuns.ClickedBetweenNote(st.ClickedBetween, c => Md.Code(c))).Append('\n');
+        if (st.TransparentCommands.Count > 0 && st.Kind is "ribbon" or "lisp") sb.Append("   - While the LISP waited, a transparent command was typed (").Append(string.Join(", ", st.TransparentCommands.Select(c => Md.Code(c.ToUpperInvariant())))).Append("). It only changes the view: a replay leaves it and its answers out.\n");
         if (st.Kind == "mark" && !string.IsNullOrWhiteSpace(st.Description)) sb.Append("   - ").Append(Md.Cell(st.Description)).Append('\n');
         var alt = Alt(line);
         if (st.Kind == "dialog") { DialogBody(sb, st, ctx, "   "); if (st.StartsCommand != null) sb.Append("   - The command ").Append(Md.Code(st.StartsCommand.ToUpperInvariant())).Append(" starts by itself when the dialog closes (do not type it)\n"); }
@@ -559,12 +563,14 @@ public static class StepWording
                 }
                 return $"Pick {Md.Cell(what)}";
             }
-            case "distance" or "double" when TryNumber(a, out var d):
+            case "distance" when TryNumber(a, out var dist):
+                return Md.Cell(PickWording.Sentence("distance", dist, a.Message, a.By, a.Picks));
+            case "angle" when TryNumber(a, out var rad):
+                return Md.Cell(PickWording.Sentence("angle", rad, a.Message, a.By, a.Picks));
+            case "double" when TryNumber(a, out var d):
                 return $"Enter {Num(d)}" + (subject != null ? $" for the {Md.Cell(subject)}" : "");
             case "integer" when TryNumber(a, out var i):
                 return $"Enter {Num(i)}" + (subject != null ? $" for the {Md.Cell(subject)}" : "");
-            case "angle" when TryNumber(a, out var rad):
-                return $"Enter {Num(rad * 180.0 / Math.PI)} degrees" + (subject != null ? $" for the {Md.Cell(subject)}" : "");
             case "string":
             {
                 var s = a.Value is { ValueKind: JsonValueKind.String } v ? v.GetString() : null;

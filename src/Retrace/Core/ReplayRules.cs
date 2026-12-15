@@ -110,7 +110,7 @@ public static class ReplayRules
     /// <summary>What the replay says when it reaches the point of a chain where a person gave input while recording and Retrace cannot type it (<see cref="ChainDelivery.Unsafe"/>: an object pick, Esc, text with a space)
     /// or the prompt for it did not come in time (<see cref="ChainDelivery.TimedOutMessage"/>): the script the click started asks for it. The person gives it, then continues.</summary>
     public static string ChainPauseMessage(Step s, IReadOnlyList<Answer> due) =>
-        $"the script \"{ButtonName(s)}\" started asks for input a person gave while recording ({AnswerText(due[0])}" + (due.Count > 1 ? $", and {due.Count - 1} more" : "") + "); give it, then press Next step";
+        $"the script \"{ButtonName(s)}\" started asks for input a person gave while recording ({GivenText(due[0])}" + (due.Count > 1 ? $", and {due.Count - 1} more" : "") + "); give it, then press Next step";
 
     /// <summary>The button of a "Click ..." step, as the person sees it (<c>Retrace Samples &gt; Dialogs &gt; Chain...</c>).</summary>
     public static string ButtonName(Step s) => s.Title.StartsWith("Click ", StringComparison.Ordinal) ? s.Title[6..] : s.Title;
@@ -128,6 +128,16 @@ public static class ReplayRules
         return noun + prompt + value;
     }
 
+    /// <summary>What a person did, for the messages that ask a person to do it again: as <see cref="AnswerText"/>, but a distance or angle that was given by picking points says so
+    /// ("pick two points (distance 540; picked at 0, 0 and 540, 0)"). <see cref="AnswerText"/> stays what the replay types.</summary>
+    public static string GivenText(Answer a)
+    {
+        if (a.Status == "OK" && a.Kind is "distance" or "angle" && a.Value is { ValueKind: System.Text.Json.JsonValueKind.Number } n
+            && Retrace.Engine.Emit.PickWording.Action(a.Kind, n.GetDouble(), a.By, a.Picks) is { } act)
+            return act + (string.IsNullOrWhiteSpace(a.Message) ? "" : $" at \"{a.Message.Trim()}\"");
+        return AnswerText(a);
+    }
+
     /// <summary>The bits of CMDACTIVE that say a script (4) or AutoLISP (32) is active.</summary>
     public const int ScriptOrLispBits = 4 | 32;
 
@@ -142,7 +152,7 @@ public static class ReplayRules
     {
         var answers = s.ChainAnswers.Where(a => a.Input != false).ToList();
         if (!s.ChainClick || answers.Count == 0) return null;
-        var list = string.Join("; ", answers.Select(AnswerText));
+        var list = string.Join("; ", answers.Select(GivenText));
         if (!dialogFollows)
             return ChainDelivery.Unsafe(answers) is { } why ? $"\"{s.Title}\" runs a script that asks for input a person gave while recording ({list}), and the replay cannot type it: {why}. Give it by hand, or record it again" : null;
         return $"\"{s.Title}\" runs a script that opens dialogs, and the person gave {answers.Count} answer(s) after the first one ({list}); the replay cannot type them after a dialog. Run this test with Run test (it fills the dialogs in), or give the answers by hand";

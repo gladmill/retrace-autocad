@@ -10,7 +10,7 @@ public class CommandNamesTests
 {
     static readonly string[] Expected =
     {
-        "-RETRACEMAP", "-RETRACEMARK", "-RETRACESETTINGS", "-RETRACESTOP", "RETRACECAPTUREDCL", "RETRACECAPTURERIBBON", "RETRACECHECKPOINTS", "RETRACECLOSEALL", "RETRACEDOCS", "RETRACEFOLDER", "RETRACEGUIDE", "RETRACEMAP", "RETRACEMARK", "RETRACEOPEN",
+        "-RETRACEFOLDER", "-RETRACEMAP", "-RETRACEMARK", "-RETRACESETTINGS", "-RETRACESTOP", "RETRACECAPTUREDCL", "RETRACECAPTURERIBBON", "RETRACECHECKPOINTS", "RETRACECLOSEALL", "RETRACEDOCS", "RETRACEFOLDER", "RETRACEGUIDE", "RETRACEMAP", "RETRACEMARK", "RETRACEOPEN",
         "RETRACERECORD", "RETRACERIBBON", "RETRACEREPLAY", "RETRACERUN", "RETRACESCR", "RETRACESETTINGS", "RETRACESTATUS", "RETRACESTEP", "RETRACESTEPS", "RETRACESTOP", "RETRACETAB", "-RETRACETAB", "RETRACETDOC", "-RETRACETDOC", "RETRACESUITE", "-RETRACESUITE", "RETRACETYPE", "RETRACEEVIDENCE", "-RETRACEEVIDENCE",
     };
 
@@ -38,12 +38,12 @@ public class CommandNamesTests
     public void Ribbon_buttons_run_registered_commands_and_have_plain_labels()
     {
         var tab = Source("RetraceTab.cs");
-        var buttons = Regex.Matches(tab, @"\bButton\(""([^""]+)"", ""([^""]+)"", ""[a-z]+"", ""\^C\^C_([A-Z]+)( [A-Za-z]+)? "", ""[^""]*""\)").ToList();
+        var buttons = Regex.Matches(tab, @"\bButton\(""([^""]+)"", ""([^""]+)"", ""[a-z]+"", ""\^C\^C_(-?[A-Z]+)( [A-Za-z]+)? "", ""[^""]*""\)").ToList();
         Assert.Equal(19, buttons.Count);
         Assert.All(buttons, b =>
         {
             Assert.Contains(b.Groups[3].Value, Expected);               // the macro runs a registered command
-            Assert.StartsWith(b.Groups[3].Value, b.Groups[1].Value);    // and the button id starts with it
+            Assert.StartsWith(b.Groups[3].Value.TrimStart('-'), b.Groups[1].Value);    // and the button id starts with it
             Assert.True(OwnCommands.IsOwnCommand(b.Groups[1].Value));
         });
         Assert.Equal(buttons.Count, buttons.Select(b => b.Groups[1].Value).Distinct().Count());   // ids are unique
@@ -51,10 +51,31 @@ public class CommandNamesTests
         Assert.Equal(
             new[] { "Record", "Checkpoint", "Stop", "Name checkpoints", "Steps", "Status", "Run test", "Training doc", "Step", "Guide", "Build docs", "Map", "Settings", "Open test", "Tests", "Captures", "Docs", "Capture DCL dialogs", "Close all drawings" },
             labels);
-        // the folder buttons pass the keyword the command asks for
-        Assert.Contains(buttons, b => b.Groups[3].Value == "RETRACEFOLDER" && b.Groups[4].Value == " Tests");
-        Assert.Contains(buttons, b => b.Groups[3].Value == "RETRACEFOLDER" && b.Groups[4].Value == " Captures");
-        Assert.Contains(buttons, b => b.Groups[3].Value == "RETRACEFOLDER" && b.Groups[4].Value == " Docs");
+        // the folder buttons pass the keyword the command asks for, to the command-line form
+        Assert.Contains(buttons, b => b.Groups[3].Value == "-RETRACEFOLDER" && b.Groups[4].Value == " Tests");
+        Assert.Contains(buttons, b => b.Groups[3].Value == "-RETRACEFOLDER" && b.Groups[4].Value == " Captures");
+        Assert.Contains(buttons, b => b.Groups[3].Value == "-RETRACEFOLDER" && b.Groups[4].Value == " Docs");
+    }
+
+    /// <summary>A source scan, not a run (AutoCAD cannot run here): a ribbon macro that types a literal argument after its command must use the
+    /// command-line form (<c>_-NAME arg</c>). The typed command may ask through Ask, which follows promptStyle: under "ui" it asks in a window, nobody reads
+    /// the typed argument, and it stays in the input and runs as an unknown command (the Tests / Captures / Docs buttons did this). The command-line form is
+    /// a registered command that reads under Ask.CommandLineOnly.</summary>
+    [Fact]
+    public void Source_scan_ribbon_macros_with_an_argument_use_the_command_line_form()
+    {
+        var macros = Regex.Matches(Source("RetraceTab.cs"), @"""\^C\^C_(-?)([A-Z]+)( [^""]*?)? """).ToList();
+        Assert.True(macros.Count >= 19);
+        var withArg = macros.Where(m => m.Groups[3].Success && m.Groups[3].Value.Trim().Length > 0).ToList();
+        Assert.NotEmpty(withArg);
+        Assert.All(withArg, m =>
+        {
+            Assert.Equal("-", m.Groups[1].Value);
+            Assert.Contains("-" + m.Groups[2].Value, Expected);
+        });
+        // the folder form itself reads on the command line: -RETRACEFOLDER is wired to Folder(true), and Folder(true) takes the command-line scope
+        Assert.Matches(@"\[CommandMethod\(""-RETRACEFOLDER""\)\][^\n]*Folder\(true\)", Source("RetraceApp.cs"));
+        Assert.Matches(@"void Folder\(bool commandLine[^)]*\)\s*\{[^}]*commandLine \? Ask\.CommandLineOnly\(\)", Source("Commands.Tools.cs"));
     }
 
     [Fact]

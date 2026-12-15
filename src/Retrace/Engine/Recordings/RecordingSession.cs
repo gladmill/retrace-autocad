@@ -75,6 +75,8 @@ public sealed class RecordingAnswer
     public bool? Input { get; init; }
     /// <summary>"mouse" (a pick) or "keys" (typed, then Enter) for an `input: true` result; null in older sessions.</summary>
     public string? By { get; init; }
+    /// <summary>The points that gave a distance or angle (`picks`, additive), in order, each by mouse or keys. Null = the field is absent (0.6.26 and older); empty = the recorder saw no point, a number was typed.</summary>
+    public IReadOnlyList<Retrace.Engine.Emit.PickedPoint>? Picks { get; init; }
     /// <summary>Time of the result (ms since the session started).</summary>
     public long T { get; init; }
     /// <summary>Recorder's number of the Prompting event this result belongs to (nesting detection), null if not recorded.</summary>
@@ -94,6 +96,7 @@ public sealed class RecordingAnswer
             default: return Status;
         }
         if (Value is not { } v) return "(no value)";
+        if (Kind is "distance" or "angle" && v.ValueKind == JsonValueKind.Number && Retrace.Engine.Emit.PickWording.Action(Kind, v.GetDouble(), By, Picks) is { } given) return given;   // the same rule as every writer
         switch (Kind)
         {
             case "point" or "corner":
@@ -215,8 +218,16 @@ public sealed class RecordingStep
     public Retrace.Core.StatusBarClick? StatusBar { get; set; }
     /// <summary>dialog: the command its OK started (origin `dialog`), shown under the dialog's step.</summary>
     public string? StartsCommand { get; set; }
+    /// <summary>ribbon: a LISP run the click started is part of this step (<see cref="Lisp"/> is its first line); it has no step of its own.</summary>
+    public bool LispClick { get; set; }
     /// <summary>A click on an add-in's status bar item made while this command or LISP ran (time, wording): shown inline among its answers.</summary>
     public List<(long T, string Text)> InlineStatusClicks { get; } = new();
+    /// <summary>Transparent commands (`'ZOOM`) a person typed at the prompt of this step's LISP: not the LISP's answers, left out of the replay (a view change does not change the drawing).</summary>
+    public List<string> TransparentCommands { get; } = new();
+    /// <summary>Transparent commands typed at the LISP's prompt that do more than change the view (`'-LAYER`, `'SETVAR`): the replay stops for a person at this step; the person does them at that prompt.</summary>
+    public List<string> TransparentOther { get; } = new();
+    /// <summary>LISP step: ribbon clicks that are not view-only the person made while the LISP waited, with an answer of the LISP after them (`Tab > Panel > Text`). The replay does them after the whole LISP: only a note, the order is not changed (<see cref="Retrace.Core.LispRuns.ClickedBetweenNote"/>).</summary>
+    public List<string> ClickedBetween { get; } = new();
     /// <summary>palette: "click" or "dblclick" (a double-click on a tree item: <see cref="ClickPath"/> in <see cref="ClickTreeLabel"/>; <see cref="Text"/> is the item's text).</summary>
     public string ClickKind { get; set; } = Retrace.Core.DialogClickKinds.Click;
     public string ClickPath { get; set; } = "";
@@ -413,6 +424,10 @@ public static class RecordingReader
         bool ribbonConsumed = true;
         int depth = 0;
         bool inLisp = false;
+        int lispDepth = 0;   // the same rule as Core/Plan.Build: what a LISP does until its lisp_end belongs to the step that started it
+        bool transparentOpen = false;   // a transparent command typed at a LISP's prompt is open (Core/Plan.Build): it and its answers are not the LISP's
+        var pendingClicks = new List<string>();   // ribbon clicks (not view-only) made while a LISP run waited: they go to the run's step when one of its answers follows (Core/Plan.Build)
+        RecordingStep? lispOwner = null;   // the step that started the open LISP run: the person's answers inside it are its answers, whatever click came between (Core/Plan.Build's lispStep)
         RecordingStep? modal = null;
         RecordingStep? palette = null;   // the last palette step: a click right after its values joins it
         var modalByN = new Dictionary<long, RecordingStep>();   // event n of modal_enter / modal_title -> its dialog step
@@ -428,6 +443,7 @@ public static class RecordingReader
         var windowless = Retrace.Core.MainWindowModal.Windowless(collapsed);   // modal states with no dialog window (the main window in front): not dialog steps
         var chains = Retrace.Core.Plan.ScriptChain(collapsed, startup);
         var ribbonAt = new Dictionary<int, RecordingStep>();
+        var lispEnds = Retrace.Core.LispRuns.EndsBefore(collapsed, startup);   // events before which a LISP run whose lisp_end never came is over (the plan's rule)
         int idx = -1;
         bool ownedEvent = false;
         foreach (var e in s.Events)
@@ -435,6 +451,7 @@ public static class RecordingReader
             idx++;
             ownedEvent = false;
             clickShots = null;
+            if (lispDepth > 0 && lispEnds.Contains(idx)) { lispDepth = 0; inLisp = false; pendingClicks.Clear(); if (transparentOpen) { transparentOpen = false; depth = 0; } }
             if (e.N is { } en && startup.Contains(en)) continue;
             if (collapsed[idx].TryGetProperty("type", out var collapsedType) && collapsedType.GetString() == Retrace.Core.DragRuns.DroppedType) continue;   // a drag sample that is not the answer
             if (windowless.Contains(idx)) continue;   // a modal state with no dialog window: not a dialog step
@@ -462,6 +479,7 @@ public static class RecordingReader
                     ribbonConsumed = false;
                     ribbonAt[idx] = cur;
                     s.Steps.Add(cur);
+                    if (lispDepth > 0 && lispOwner != null && !ownedEvent && !Retrace.Core.LispRuns.IsViewOnlyClick(cur.Macro)) pendingClicks.Add(Retrace.Core.LispRuns.ClickLabel(cur.Tab, cur.Panel, e.Str("text") ?? e.Str("id") ?? "?"));
                     break;
                 case "statusbar_click":
                 {
@@ -476,7 +494,8 @@ public static class RecordingReader
                     var cmd = e.Str("command") ?? "?";
                     if (ownedEvent) { depth++; break; }   // a command of the click's script chain: the ribbon step owns it
                     if (OwnCommands.IsOwnCommand(cmd)) { if (depth++ == 0) cur = null; break; }   // the tool's own commands are never a step (documents do not name them), and their prompts belong to no step (Plan.Build does the same)
-                    if (depth++ > 0) { cur?.Commands.Add(cmd); break; } // nested / transparent command: belongs to the running step
+                    if (depth == 0 && lispDepth > 0 && Retrace.Core.LispRuns.IsTransparent(collapsed[idx]) && cur != null && e.Str("origin") is not ("ribbon" or "palette" or "statusbar" or "dialog")) { depth++; transparentOpen = true; (Retrace.Core.LispRuns.IsViewCommand(cmd) ? cur.TransparentCommands : cur.TransparentOther).Add(cmd); break; }   // typed by the person at the LISP's prompt: not the LISP's (the plan's rule)
+                    if (depth++ > 0 || lispDepth > 0) { (lispDepth > 0 && lispOwner != null ? lispOwner : cur)?.Commands.Add(cmd); break; } // nested / transparent command, or one a LISP runs: belongs to the running step
                     // AutoCAD reports some commands (UNITS) as unknown a moment before it runs them: drop that step (same command: CommandName.Same, the replay's rule)
                     if (s.Steps.Count > 0 && s.Steps[^1] is { Kind: "command", Outcome: "unknown" } unk && e.T - unk.T <= 1000
                         && CommandName.Same(unk.Command, cmd)) s.Steps.RemoveAt(s.Steps.Count - 1);
@@ -517,30 +536,47 @@ public static class RecordingReader
                     }
                     break;
                 }
-                case "cmd_end": if (depth > 0) depth--; break;
-                case "cmd_cancel": if (depth > 0) depth--; if (cur != null) cur.Outcome = "cancelled"; break;
-                case "cmd_fail": if (depth > 0) depth--; if (cur != null) cur.Outcome = "failed"; break;
+                case "cmd_end": if (depth > 0 && --depth == 0) transparentOpen = false; break;
+                case "cmd_cancel": if (depth > 0 && --depth == 0 && transparentOpen) { transparentOpen = false; break; } if (cur != null) cur.Outcome = "cancelled"; break;
+                case "cmd_fail": if (depth > 0 && --depth == 0 && transparentOpen) { transparentOpen = false; break; } if (cur != null) cur.Outcome = "failed"; break;
                 case "cmd_unknown" when ownedEvent || OwnCommands.IsOwnCommand(e.Str("command")): break;
                 case "cmd_unknown":
                     cur = new RecordingStep { Kind = "command", T = e.T, Command = e.Str("command"), Outcome = "unknown" };
                     s.Steps.Add(cur);
                     break;
-                case "lisp_end" or "lisp_cancel": inLisp = false; break;
+                case "lisp_end" or "lisp_cancel":
+                    if (!ownedEvent && lispDepth > 0) lispDepth--;
+                    inLisp = lispDepth > 0;
+                    if (lispDepth == 0) pendingClicks.Clear();
+                    if (lispDepth == 0 && transparentOpen) { transparentOpen = false; depth = 0; }   // a transparent command whose end never came is over with the run
+                    break;
                 case "lisp_start" when ownedEvent: inLisp = true; break;
+                case "lisp_start" when lispDepth > 0: lispDepth++; break;   // a LISP inside a LISP: part of it
+                case "lisp_start" when lastRibbon is { LispClick: true } later && !ownedEvent && Retrace.Core.Plan.ClickTakesLaterLisp(true, s.Steps.Count > 0 && ReferenceEquals(s.Steps[^1], later), depth, lispDepth, e.T - later.T, later.Macro, e.Str("firstLine")):
+                    inLisp = true; lispDepth = 1; cur = later; lispOwner = later; break;   // the macro's own call of the function it loaded
+                case "lisp_start" when !ribbonConsumed && lastRibbon is { } clickOwner && !Retrace.Core.Plan.LispRunsScript(collapsed, idx) && Retrace.Core.Plan.ClickTakesLisp(true, s.Steps.Count > 0 && ReferenceEquals(s.Steps[^1], clickOwner), clickOwner.Command != null, clickOwner.LispClick, false, e.T - clickOwner.T, depth, clickOwner.Macro, e.Str("firstLine")):
+                    // a LISP the click started, nothing between but noise: part of the click (the same rule as Core/Plan)
+                    inLisp = true; lispDepth = 1; ribbonConsumed = true; cur = clickOwner; lispOwner = clickOwner;
+                    clickOwner.LispClick = true; clickOwner.Lisp = e.Str("firstLine");
+                    break;
                 case "lisp_start":
                     inLisp = true;
                     cur = new RecordingStep { Kind = "lisp", T = e.T, Lisp = e.Str("firstLine") };
                     s.Steps.Add(cur);
+                    if (depth == 0 && !Retrace.Core.Plan.LispRunsScript(collapsed, idx)) { lispDepth = 1; lispOwner = cur; }
                     break;
                 case "prompt":
                 {
                     // Outside any command or LISP: a prompt of the recorder's own commands (older sessions recorded the checkpoint note).
                     if (cur == null || (depth == 0 && !inLisp && !ownedEvent)) break;
+                    if (transparentOpen) break;   // the transparent command's own prompts
                     // Free input at a prompt that also takes keywords (CIRCLE's "radius or [Diameter]" given 10) comes back as a
                     // Keyword result; AutoCAD then re-asks the same message as a different kind. One typed answer covers both.
-                    var prev = cur.Answers.Count > 0 ? cur.Answers[^1] : null;
+                    if (lispDepth > 0 && hasInputFlags && !(collapsed[idx].TryGetProperty("input", out var lispInput) && lispInput.ValueKind == JsonValueKind.True)) break;   // the LISP's own input to the commands it runs is not the person's
+                    var owner = lispDepth > 0 && lispOwner != null ? lispOwner : cur;
+                    var prev = owner.Answers.Count > 0 ? owner.Answers[^1] : null;
                     if (prev is { Status: "Keyword" } && prev.Message == e.Str("message") && prev.Kind != e.Str("kind")) break;
-                    cur.Answers.Add(added = new RecordingAnswer
+                    owner.Answers.Add(added = new RecordingAnswer
                     {
                         Kind = e.Str("kind") ?? "?", Status = e.Str("status") ?? "?", Message = e.Str("message"), Keyword = e.Str("keyword"),
                         Options = e.Raw.TryGetProperty("keywords", out var kws) && kws.ValueKind == JsonValueKind.Array
@@ -549,8 +585,10 @@ public static class RecordingReader
                         Input = collapsed[idx].TryGetProperty("input", out var inp) && inp.ValueKind is JsonValueKind.True or JsonValueKind.False ? inp.GetBoolean() : null,
                         Seq = e.Raw.TryGetProperty("seq", out var sq) && sq.ValueKind == JsonValueKind.Number ? sq.GetInt64() : null,
                         By = e.Str("by"),
+                        Picks = Retrace.Engine.Emit.PickWording.Read(e.Raw),
                         T = e.T,
                     });
+                    if (lispDepth > 0 && lispOwner != null && ReferenceEquals(owner, lispOwner) && pendingClicks.Count > 0) { foreach (var pc in pendingClicks) if (!owner.ClickedBetween.Contains(pc)) owner.ClickedBetween.Add(pc); pendingClicks.Clear(); }
                     break;
                 }
                 case "modal_enter":

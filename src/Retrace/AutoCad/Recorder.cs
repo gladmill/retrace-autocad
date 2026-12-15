@@ -34,6 +34,13 @@ public sealed class Recorder
     // prompt inside the distance prompt), each raising its own Prompted* event; only the outermost result is the user's answer.
     // Their kinds, outermost first: a point inside a corner prompt is GetCorner's inner point, a point or corner inside a selection prompt is a click or typed corner of that selection.
     readonly List<string> _kinds = new();
+    readonly List<(string? Msg, long Tick, long Ms)> _selPrompts = new();   // per open selection prompt: its message, the input tick and the time when it was raised (the "prompting" event)
+    bool _afterSelectionActivity;   // the newest prompt event written was part of a selection (a corner, a point at "Select objects:", a selection with objects): an empty result right after it ends that selection
+    int _selQueries;   // selection results nobody asked for, since the recording started (see PostSel)
+    // The points picked or typed at the point prompts that ran inside the open distance / angle prompt (GetDistance, GetAngle), in order; written as `picks` on that prompt's result (docs/recording-format.md).
+    // Only noted here (no AutoCAD object is touched); the rules are in Core/DistancePicks. _dpTick: the input a point of such a prompt was credited to (a point counts only with an input behind it that nothing used yet; no claim is made).
+    readonly Core.DistancePicks _dp = new();
+    long _dpTick;
     int _openPrompts => _kinds.Count;
     // What was typed since the last prompt result or command start (see Core/TypedInput): the corners and keywords of a built-in selection.
     readonly TypedSelection _sel = new();
@@ -91,6 +98,8 @@ public sealed class Recorder
     string? _lastPaletteButton;
     uint _downMsgTime;        // the system time (ms) the last left button-down was posted: when the person pressed, not when the UI thread got round to it
     int _downX, _downY;       // the screen point of the last left button-down, when and in which window (setting showClickArrows)
+    // the last left button-down in the drawing window (setting drawingClickArrows): its screen point (moved to the button-up's when that comes before the result: a drag), the window that took it and the input count it was
+    int _pkX, _pkY; IntPtr _pkWnd; long _pkTick; bool _pkOk;
     bool _downInWpf;          // the last left button-down was in a WPF window (the ribbon, a drop-down menu), not in the drawing or a dialog: a ribbon click counts it as its press only then
 
     bool _lastPaletteConsumed = true;
@@ -162,7 +171,8 @@ public sealed class Recorder
         _w = new SessionWriter(string.IsNullOrWhiteSpace(name) ? "test" : name!, header);
         BeginShots();
         _promptMsg.Clear();
-        _kinds.Clear();
+        _kinds.Clear(); _selPrompts.Clear();
+        _selQueries = 0;
         _sel.Reset();
         _lastCtx = null; _startup = new(); _ctxCmdDepth = 0; _ctxLispDepth = 0;
         _marks = 0;
@@ -247,7 +257,7 @@ public sealed class Recorder
         try
         {
             var n = w.Event(type, doc, f);
-            if (type is not ("prompt" or "shot" or "view_stale" or "state")) _haveSample = false;   // something else happened: the next result starts a new prompt
+            if (type is not ("prompt" or "shot" or "view_stale" or "state")) { _haveSample = false; _afterSelectionActivity = false; }   // something else happened: the next result starts a new prompt
             NoteContext(type, f);
             if (n > 0 && _lateBox is { } lbox && type is "palette_click" or "palette_values"
                 && (f.FirstOrDefault(x => x.Item1 == "palette").Item2 as string == lbox.Opened.Name || f.FirstOrDefault(x => x.Item1 == "set").Item2 as string == lbox.Opened.Name))
@@ -272,7 +282,7 @@ public sealed class Recorder
         var startupFlag = f.FirstOrDefault(x => x.Item1 == "startup").Item2 as bool?;
         if (_startup.Feed(type, _w?.ElapsedMs ?? 0, startupFlag)) return;
         _tally.Note(type == "context_menu" && F("palette") != null ? "palette_click" : type, F("origin"), _ctxCmdDepth, _ctxLispDepth, F("path"), F("id"), F("palette"), F("set"),
-            _w?.ElapsedMs ?? -1, F("command"), f.FirstOrDefault(x => x.Item1 == "input").Item2 as bool?, f.FirstOrDefault(x => x.Item1 == "script").Item2 as bool?);   // before the depth moves; data only: the status board reads it on its timer
+            _w?.ElapsedMs ?? -1, F("command"), f.FirstOrDefault(x => x.Item1 == "input").Item2 as bool?, f.FirstOrDefault(x => x.Item1 == "script").Item2 as bool?, F("macro"), F("firstLine"));   // before the depth moves; data only: the status board reads it on its timer
         switch (type)
         {
             case "cmd_start": _ctxCmdDepth++; break;
@@ -363,6 +373,9 @@ public sealed class Recorder
         _dlg.NestedOpened = e => { var n = 0; Log.Safe("nested dialog", () => n = EmitNestedOpened(e)); return n; };
         _dlg.NestedClosed = r => Log.Safe("nested dialog closed", () => { EmitDialogValues(r); Emit("modal_leave", CurDoc()); });
         _rz.Begin(settings.RecordZoom, Ask.ScriptOrLispBits());
+        _shots.PickArrows = settings.Screenshots && settings.DrawingClickArrows;   // its own switch: neither testDocArrows nor showClickArrows turn it on or off
+        _shots.NowViewKey = ViewControl.ViewKey;
+        _shots.NowView = () => ViewControl.Read(_cmdDocument ?? AcApp.DocumentManager.MdiActiveDocument);
         _shots.Arrows = settings.TestDocArrows;   // the test document's own setting (the training document's showClickArrows is not read here)
         ButtonNaming.NewSession();
         _shots.Hold = YoungModal;
@@ -745,7 +758,7 @@ public sealed class Recorder
         if (IsOurs(name)) { _sel.OwnCommandStart(_ctxCmdDepth > 0 || _ctxLispDepth > 0); _inOwnCmd = true; return; }   // (typed inside a prompt, the keys of 'RETRACEMARK are in the selection buffer: unusable) leaves _openPrompts alone: an own command typed transparently ('RETRACESTATUS) runs inside the user's prompt
         _cmdStarts++;
         if (_late.Active) FinishLate(_late.Interrupted("another command started (" + name + ")", _w?.ElapsedMs ?? 0), null);
-        _kinds.Clear();
+        _kinds.Clear(); _selPrompts.Clear(); _selPicks.Clear();
         _rz.Start(s as Document);
         _sel.CommandStart(_ctxCmdDepth > 0 || _ctxLispDepth > 0);   // a transparent command inside a prompt spoils the outer selection's text
         _cmdDoc = DocName(s as Document);
@@ -754,9 +767,12 @@ public sealed class Recorder
         _cmdDocument = s as Document;
         _view = ViewControl.Read(_cmdDocument); _viewKey = _view == null ? null : ViewControl.ViewKey();
         var (origin, via) = Attribute(name);
+        var atTop = _ctxCmdDepth == 0 && _ctxLispDepth == 0;
         // the top-level command a ribbon (or Quick Access Toolbar) click started keeps the palettes that click saw; a nested command changes nothing
         _open.CommandStart(name, origin is "ribbon" or "statusbar" or "dialog", _ctxCmdDepth, _ctxLispDepth, _w?.ElapsedMs ?? 0);
-        Emit("cmd_start", DocName(s as Document), ("command", name), ("origin", origin), ("via", via), ("script", ScriptActive()));
+        var bits = Ask.ActiveBits();   // CMDACTIVE, read once: `script` (bit 4) and `active` come from it
+        var startN = Emit("cmd_start", DocName(s as Document), ("command", name), ("origin", origin), ("via", via), ("script", (bool?)(bits is { } sb ? (sb & 4) != 0 : null)), ("active", bits));   // `active`: CMDACTIVE as the command starts (bit 32 LISP, bit 2 transparent): readers bound a LISP run with it (Core/LispRuns)
+        if (atTop && startN > 0) _shots.DropPicksBefore(startN);   // a click that no picture showed belongs to the command before
     });
 
     readonly Core.OpenedTracker _open = new();   // the palettes a ribbon click saw, kept for the top-level command / LISP it started (Core, tested)
@@ -848,9 +864,9 @@ public sealed class Recorder
         _shots.Request(ShotRules.LispEnd(n, _w?.ElapsedMs ?? 0));
     }
 
-    void OnCmdEnded(object? s, CommandEventArgs e) => Log.Safe("CommandEnded", () => { if (!IsOurs(e.GlobalCommandName) && _ownNested > 0) { _ownNested--; return; } if (IsOurs(e.GlobalCommandName)) { _inOwnCmd = false; _ownNested = 0; TakePendingMark(); } else { _kinds.Clear(); _rz.End(s as Document); _rz.EndNow(s as Document, e.GlobalCommandName, null, () => CheckPendingViews(ViewControl.ViewKey())); var endN = Emit("cmd_end", DocName(s as Document), ("command", e.GlobalCommandName)); if (endN > 0 && _open.Keeping && _ctxCmdDepth > 0 && _ctxLispDepth == 0) _nestedEnds.Add(endN); if (_open.CommandEnd(e.GlobalCommandName, _ctxCmdDepth, _ctxLispDepth) is { } kept) { if (endN > 0) { var g = new OpenGroup { Before = kept.ToList(), EndedMs = _w?.ElapsedMs ?? 0, Starts = _cmdStarts }; _endBefore[endN] = g; foreach (var k in _nestedEnds) _endBefore[k] = g; } _nestedEnds.Clear(); } TakePendingMark(); } });
-    void OnCmdCancelled(object? s, CommandEventArgs e) => Log.Safe("CommandCancelled", () => { if (!IsOurs(e.GlobalCommandName) && _ownNested > 0) { _ownNested--; return; } if (IsOurs(e.GlobalCommandName)) { _inOwnCmd = false; _ownNested = 0; TakePendingMark(); } else { _kinds.Clear(); _rz.End(s as Document); _rz.EndNow(s as Document, e.GlobalCommandName, null, () => CheckPendingViews(ViewControl.ViewKey())); Emit("cmd_cancel", DocName(s as Document), ("command", e.GlobalCommandName)); _open.CommandAborted(e.GlobalCommandName, _ctxCmdDepth, _ctxLispDepth); if (!_open.Keeping) _nestedEnds.Clear(); TakePendingMark(); } });
-    void OnCmdFailed(object? s, CommandEventArgs e) => Log.Safe("CommandFailed", () => { if (!IsOurs(e.GlobalCommandName) && _ownNested > 0) { _ownNested--; return; } if (IsOurs(e.GlobalCommandName)) { _inOwnCmd = false; _ownNested = 0; TakePendingMark(); } else { _kinds.Clear(); _rz.End(s as Document); _rz.EndNow(s as Document, e.GlobalCommandName, null, () => CheckPendingViews(ViewControl.ViewKey())); Emit("cmd_fail", DocName(s as Document), ("command", e.GlobalCommandName)); _open.CommandAborted(e.GlobalCommandName, _ctxCmdDepth, _ctxLispDepth); if (!_open.Keeping) _nestedEnds.Clear(); TakePendingMark(); } });
+    void OnCmdEnded(object? s, CommandEventArgs e) => Log.Safe("CommandEnded", () => { if (!IsOurs(e.GlobalCommandName) && _ownNested > 0) { _ownNested--; return; } if (IsOurs(e.GlobalCommandName)) { _inOwnCmd = false; _ownNested = 0; TakePendingMark(); } else { _kinds.Clear(); _selPrompts.Clear(); _rz.End(s as Document); _rz.EndNow(s as Document, e.GlobalCommandName, null, () => CheckPendingViews(ViewControl.ViewKey())); var endN = Emit("cmd_end", DocName(s as Document), ("command", e.GlobalCommandName)); if (endN > 0 && _open.Keeping && _ctxCmdDepth > 0 && _ctxLispDepth == 0) _nestedEnds.Add(endN); if (_open.CommandEnd(e.GlobalCommandName, _ctxCmdDepth, _ctxLispDepth) is { } kept) { if (endN > 0) { var g = new OpenGroup { Before = kept.ToList(), EndedMs = _w?.ElapsedMs ?? 0, Starts = _cmdStarts }; _endBefore[endN] = g; foreach (var k in _nestedEnds) _endBefore[k] = g; } _nestedEnds.Clear(); } TakePendingMark(); } });
+    void OnCmdCancelled(object? s, CommandEventArgs e) => Log.Safe("CommandCancelled", () => { if (!IsOurs(e.GlobalCommandName) && _ownNested > 0) { _ownNested--; return; } if (IsOurs(e.GlobalCommandName)) { _inOwnCmd = false; _ownNested = 0; TakePendingMark(); } else { _kinds.Clear(); _selPrompts.Clear(); _rz.End(s as Document); _rz.EndNow(s as Document, e.GlobalCommandName, null, () => CheckPendingViews(ViewControl.ViewKey())); Emit("cmd_cancel", DocName(s as Document), ("command", e.GlobalCommandName)); _open.CommandAborted(e.GlobalCommandName, _ctxCmdDepth, _ctxLispDepth); if (!_open.Keeping) _nestedEnds.Clear(); TakePendingMark(); } });
+    void OnCmdFailed(object? s, CommandEventArgs e) => Log.Safe("CommandFailed", () => { if (!IsOurs(e.GlobalCommandName) && _ownNested > 0) { _ownNested--; return; } if (IsOurs(e.GlobalCommandName)) { _inOwnCmd = false; _ownNested = 0; TakePendingMark(); } else { _kinds.Clear(); _selPrompts.Clear(); _rz.End(s as Document); _rz.EndNow(s as Document, e.GlobalCommandName, null, () => CheckPendingViews(ViewControl.ViewKey())); Emit("cmd_fail", DocName(s as Document), ("command", e.GlobalCommandName)); _open.CommandAborted(e.GlobalCommandName, _ctxCmdDepth, _ctxLispDepth); if (!_open.Keeping) _nestedEnds.Clear(); TakePendingMark(); } });
 
     /// <summary>A command ended: a checkpoint asked for during it is taken now, once AutoCAD has finished ending it (MarkFromKey waits again if
     /// another command is still running).</summary>
@@ -1173,6 +1189,8 @@ public sealed class Recorder
         if (m == 0x0100 && _w != null && !_inOwnCmd) { if (Native.TypedChar((uint)(long)e.Message.wParam) is { } typedChar) _sel.Key(typedChar); }   // WM_KEYDOWN (no WM_CHAR reaches this handler)
         if (m is 0x0201 or 0x0202 && _w != null && !_inOwnCmd && Native.IsInside(DrawingWindow(), e.Message.hwnd))
         {
+            if (m == 0x0201) { _pkOk = true; _pkX = e.Message.pt_x; _pkY = e.Message.pt_y; _pkWnd = e.Message.hwnd; _pkTick = _inputTick + 1; }   // the input count this press will have (counted below)
+            else if (_pkOk && _pkTick == _inputTick) { _pkX = e.Message.pt_x; _pkY = e.Message.pt_y; }   // the button-up of that press
             _viewMouse++;
             if (m == 0x0201 && Native.ShiftOrCtrlDown()) _sel.ClickModifier();   // a deselect, sub-object or cycling pick: its point cannot stand for it
         }
@@ -1449,6 +1467,7 @@ public sealed class Recorder
             _lastPromptMsg = o?.Message;
             _promptKeywords[kind] = KeywordsOf(o?.Message);
             _promptSeq[kind] = ++_seq;
+            if (_kinds.Count == 0) _dp.OutermostPromptStarted();
             _kinds.Add(kind);
         });
     }
@@ -1469,6 +1488,7 @@ public sealed class Recorder
         if (_w == null) return;
         Log.Safe("Prompting selection", () =>
         {
+            _selPrompts.Add((string.IsNullOrWhiteSpace(o?.MessageForAdding) ? null : o!.MessageForAdding, _inputTick, _w?.ElapsedMs ?? 0));
             _promptMsg["selection"] = o?.MessageForAdding;
             _lastPromptMsg = o?.MessageForAdding;
             _promptKeywords["selection"] = KeywordsOf(o?.MessageForAdding);
@@ -1494,9 +1514,13 @@ public sealed class Recorder
             var ppr = r as PromptPointResult;
             bool click = ppr != null && _lastInputMouse && _viewMouse != _viewMouseAtPoint;
             if (click) _viewMouseAtPoint = _viewMouse;
+            // a click inside a selection prompt (an object pick, a corner of a window): no prompt event of its own, the selection event that follows is its answer (setting drawingClickArrows)
+            if (click && _kinds.Contains("selection") && _pkOk && _pkTick == _inputTick && _shots.PickArrows) _selPicks.Add((_pkX, _pkY, pt, _viewKey, _view, _pkWnd));
+            if (_dp.NotePoint(kind, _kinds, pt, Core.InputEvidence.IsFresh(_inputTick, _claimedTick, _dpTick, _w?.ElapsedMs ?? 0, _lastInputMs), click)) _dpTick = _inputTick;   // GetDistance / GetAngle ran this point prompt inside its own
             _sel.Point(pt, ppr == null ? null : TypedSelection.PointLine(ppr.Value.X, ppr.Value.Y, ppr.Value.Z), click);
         }
-        if (ClosePrompt()) return; // nested inside another open prompt
+        if (ClosePrompt()) { _dp.NestedEnded(kind); return; } // nested inside another open prompt
+        var picks = _dp.Result(kind, r.Status == PromptStatus.OK);   // an OK distance / angle: the points that gave it, an empty list when none (a number was typed)
         if (_inOwnCmd) return; // e.g. RETRACEMARK's note: not part of the user's path
         Log.Safe("Prompted " + kind, () =>
         {
@@ -1520,20 +1544,51 @@ public sealed class Recorder
             bool burst = Core.DragRuns.IsDragSample(candidate, claimed, nowMs - prevMs, _activity != activityAtPrev, _ctxLispDepth > 0);
             var pn = Emit("prompt", _cmdDoc,
                 ("kind", kind), ("seq", _promptSeq.TryGetValue(kind, out var q) ? q : null), ("input", claimed), ("by", _claimedBy), ("drag", candidate ? burst : null), ("message", msg?.Trim()), ("keywords", kws is { Length: > 0 } ? kws : null),
-                ("status", r.Status.ToString()), ("value", v),
+                ("status", r.Status.ToString()), ("value", v), ("picks", picks),
                 ("keyword", r.Status == PromptStatus.Keyword ? r.StringResult : null));
+            _afterSelectionActivity = SelectionNoise.IsSelectionActivity(kind, r.Status.ToString(), msg, false);
             NotePickView(pn, v);
+            NoteDrawingPick(pn, kind, claimed, ok, v);
         });
     }
+
+    /// <summary>A mouse click in the drawing answered this prompt: the pictures that show the drawing after it get an arrow on the picked spot (setting drawingClickArrows). Data only: the screen point of the mouse, the picked world point
+    /// when the prompt has one, and the view the recorder knows; the picture decides when it is taken (`ShotService.PickSpotsFor`).</summary>
+    void NoteDrawingPick(int n, string kind, bool claimed, bool ok, object? value)
+    {
+        if (n <= 0 || !ok || !_shots.PickArrows) return;
+        if (!Core.DrawingPicks.IsPick(kind, claimed, _claimedBy, _pkOk, _pkTick == _inputTick)) return;
+        double[]? world = value as double[];
+        if (value is Dictionary<string, object?> d && d.TryGetValue("pick", out var pk) && pk is double[] pd) world = pd;
+        if (world is { Length: < 3 }) world = null;
+        _shots.NotePick(new Core.DrawingPick(n, _pkX, _pkY, world, _viewKey, _view, _pkWnd));
+    }
+
+    readonly List<(int X, int Y, double[] World, string? Key, ViewSpec? View, IntPtr Window)> _selPicks = new();   // the mouse clicks made inside the selection prompt that is open (data only)
+    bool _claimedByLastEvent;   // the selection event just written claimed the newest input
 
     void PostSel(PromptSelectionResult? r, Editor ed)
     {
         if (_w == null || r == null) return;
+        // A program read the selection (Editor.SelectImplied, (ssget "I"), AutoCAD itself at a document event ...): AutoCAD raises the same events as for a prompt, with no message and nothing in the result. An empty result
+        // is a person's only when the Enter key claimed it or the prompt event before it was part of a selection (the rule of Core/SelectionNoise, which also reads old recordings); else nobody was asked and nobody
+        // answered: no event, no claim of the last click or key (the prompt that follows owns it), the typed text stays.
+        bool empty = r.Status is PromptStatus.None or PromptStatus.Error && (r.Value == null || r.Value.Count == 0);
+        (string? Msg, long Tick, long Ms) prompt = _selPrompts.Count > 0 ? _selPrompts[^1] : (null, _inputTick - 1, long.MinValue);   // no "prompting" event seen: input is assumed, as before
+        if (_selPrompts.Count > 0) _selPrompts.RemoveAt(_selPrompts.Count - 1);
+        var facts = new SelectionNoise.Facts(empty, prompt.Msg != null, _inputTick != prompt.Tick, prompt.Ms == long.MinValue ? 0 : (_w?.ElapsedMs ?? 0) - prompt.Ms, _afterSelectionActivity);
+        if (!SelectionNoise.IsPersons(facts))
+        {
+            ClosePrompt();
+            _selQueries++;
+            if (_selQueries <= 3 || _selQueries % 100 == 0) Log.Info($"selection result nobody asked for ({r.Status}) not recorded; {_selQueries} so far");
+            return;
+        }
         var (typed, clicks) = _sel.Take();   // starts the text over
         if (ClosePrompt()) return; // nested inside another open prompt
         Log.Safe("Prompted selection", () =>
         {
-            _promptMsg.TryGetValue("selection", out var msg);
+            var msg = prompt.Msg;   // this prompt's own message (the dictionary keeps the last one raised)
             _promptKeywords.TryGetValue("selection", out var kws);
             object? value = null;
             if (r.Status == PromptStatus.OK && r.Value != null)
@@ -1559,9 +1614,16 @@ public sealed class Recorder
                 }
             }
             var sn = Emit("prompt", _cmdDoc,
-                ("kind", "selection"), ("input", ClaimInput()), ("by", _claimedBy), ("message", msg?.Trim()), ("keywords", kws is { Length: > 0 } ? kws : null),
+                ("kind", "selection"), ("input", (_claimedByLastEvent = ClaimInput())), ("by", _claimedBy), ("message", msg?.Trim()), ("keywords", kws is { Length: > 0 } ? kws : null),
                 ("status", r.Status.ToString()), ("value", value));
+            _afterSelectionActivity = SelectionNoise.IsSelectionActivity("selection", r.Status.ToString(), msg, empty);
             NotePickView(sn, value);
+            if (_selPicks.Count > 0)
+            {
+                if (r.Status == PromptStatus.OK && sn > 0 && _shots.PickArrows) foreach (var c in _selPicks) _shots.NotePick(new Core.DrawingPick(sn, c.X, c.Y, c.World, c.Key, c.View, c.Window));   // one arrow per click, in the order picked
+            }
+            else NoteDrawingPick(sn, "selection", _claimedByLastEvent, r.Status == PromptStatus.OK && r.Value != null, null);
+            _selPicks.Clear();
         });
     }
 

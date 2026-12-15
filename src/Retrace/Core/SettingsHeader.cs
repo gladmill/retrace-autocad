@@ -21,6 +21,7 @@ public static class SettingsHeader
         ["screenshotMode"] = s.ScreenshotMode,
         ["showClickArrows"] = s.ShowClickArrows,
         ["testDocArrows"] = s.TestDocArrows,
+        ["drawingClickArrows"] = s.DrawingClickArrows,
         ["postTestZoom"] = s.PostTestZoom,
         ["recordZoom"] = s.RecordZoom,
         ["promptStyle"] = s.UiPrompts ? PromptStyles.Ui : PromptStyles.CommandLine,

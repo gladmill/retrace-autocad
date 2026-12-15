@@ -75,7 +75,7 @@ public static class StatusBoard
     /// <summary>`retrace-4812.json`: the AutoCAD process id is the instance, so two AutoCAD sessions never share a file.</summary>
     public static string FileName(int pid) => $"{Source}-{pid}.json";
 
-    /// <summary>"Retrace 0.6.26": the version without the build metadata (`+commit`) the SDK may append.</summary>
+    /// <summary>"Retrace 0.6.27": the version without the build metadata (`+commit`) the SDK may append.</summary>
     public static string WriterName(string? version)
     {
         var v = (version ?? "").Trim();
@@ -260,10 +260,11 @@ public static class StatusBoard
     /// palette's own window, and of dialogs (not counted here) are left out, so the number is about the replay's step count (an Auto replay also leaves out the tab steps).</summary>
     public static bool CountsAsStep(string type, string? origin, int commandDepth, int lispDepth = 0, string? path = null, string? tabId = null) => type switch
     {
-        "ribbon" or "lisp_start" or "mark" or "palette_values" or "palette_click" or "native_click" or "native_select" => true,
+        "lisp_start" => lispDepth == 0,   // a LISP inside a LISP is part of it
+        "ribbon" or "mark" or "palette_values" or "palette_click" or "native_click" or "native_select" => true,
         "statusbar_click" => commandDepth == 0 && lispDepth == 0,   // a click during a running command is inline in that step
         "tab" => !Plan.IsOwnTab(tabId),
-        "cmd_start" => commandDepth == 0 && origin is not ("ribbon" or "palette" or "statusbar" or "dialog"),
+        "cmd_start" => commandDepth == 0 && lispDepth == 0 && origin is not ("ribbon" or "palette" or "statusbar" or "dialog"),
         "doc_created" => commandDepth == 0 && lispDepth == 0 && path != null && DrawingOpen.IsWindowsFullPath(path),
         _ => false,
     };

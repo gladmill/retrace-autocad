@@ -41,16 +41,17 @@ public static class ScriptExport
                 case "ribbon" or "command" or "lisp":
                 {
                     sb.AppendLine($"; {s.Title}");
-                    if (s.ChainClick)
+                    if (s.ChainClick && !s.LispClick)
                     {
                         // the click's LISP runs a SCRIPT file; a SCRIPT started inside a running script replaces it, so nothing of the button is exported (neither its macro nor its LISP form)
                         var button = ReplayRules.ButtonName(s);
                         sb.AppendLine($"; MANUAL: run \"{button}\" by hand: it starts a script, which would end this one. The dialogs it opens are the steps after this one; the script continues below");
                         var given = s.ChainAnswers.Where(a => a.Input != false).ToList();
                         if (given.Count > 0)
-                            sb.AppendLine($"; MANUAL: then give ({given.Count}): " + string.Join("; ", given.Select(ReplayRules.AnswerText)));
+                            sb.AppendLine($"; MANUAL: then give ({given.Count}): " + string.Join("; ", given.Select(ReplayRules.GivenText)));
                         break;
                     }
+                    if (s.HadDialog && s.Command == null && s.LispClick) { sb.AppendLine($"; MANUAL: the LISP {s.Lisp} opened a dialog; run \"{ReplayRules.ButtonName(s)}\" by hand"); break; }   // a LISP click has no command of its own
                     if (s.HadDialog) { sb.AppendLine($"; MANUAL: {s.Command} opened a dialog; run it by hand (use -{s.Command} for the command-line form if one exists)"); break; }
                     if (Plan.Problem(s) is { } problem) { sb.AppendLine($"; MANUAL: {problem}"); break; }
                     var text = Plan.InputText(s);

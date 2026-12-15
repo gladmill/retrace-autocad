@@ -16,6 +16,9 @@ public sealed class StepTally
 {
     string? _openPalette;   // palette|set of the last counted step when it was a palette_values step: a click on that palette joins it
     long _clickT = -1;      // when the last counted ribbon click was, while no other step followed it
+    long _ownedClickAt;
+    long _ownedClickT = -1;  // the click that took a LISP (its time) while nothing else was counted since: the macro's own call of the function it loaded is its too (Plan.ClickTakesLaterLisp)
+    string? _clickMacro;    // that click's macro (cleaned like the plan's): decides whether the LISP that follows is the click's (Plan.IsLispMacro)
     bool _candidate;        // a lisp_start within a second of that click was counted: the chain's LISP, if SCRIPT starts inside it
     int _lispBase;          // Count before that lisp_start was counted
     bool _chain;            // inside a confirmed script chain: its commands are not counted
@@ -24,23 +27,28 @@ public sealed class StepTally
 
     public int Count { get; private set; }
 
-    public void Reset() { Count = 0; _openPalette = null; _clickT = -1; _candidate = false; _chain = false; _noMore = false; _lastEnd = 0; }
+    public void Reset() { Count = 0; _openPalette = null; _clickT = -1; _ownedClickT = -1; _clickMacro = null; _candidate = false; _chain = false; _noMore = false; _lastEnd = 0; }
 
     /// <summary>One recorded event (the person's; not a drawing's start-up LISP). The arguments are those of <see cref="StatusBoard.CountsAsStep"/>, plus the palette and set
     /// a palette event names, and for the script chain rule the event's time <paramref name="t"/> (ms; -1 = not known, the rule is off), a command's name and a prompt's <paramref name="input"/> flag.</summary>
     public void Note(string type, string? origin, int commandDepth, int lispDepth, string? path, string? tabId, string? palette, string? set,
-        long t = -1, string? command = null, bool? input = null, bool? script = null)
+        long t = -1, string? command = null, bool? input = null, bool? script = null, string? macro = null, string? firstLine = null)
     {
         var key = palette + "|" + set;
         if (type == "palette_click" && _openPalette == key) { _openPalette = null; return; }   // joins the values step before it
         if (t >= 0 && ChainAbsorbs(type, origin, commandDepth, lispDepth, command, input, script, t)) return;
         if (!StatusBoard.CountsAsStep(type, origin, commandDepth, lispDepth, path, tabId)) return;
+        if (t >= 0 && type == "lisp_start" && _ownedClickT >= 0 && Plan.ClickTakesLaterLisp(true, true, commandDepth, lispDepth, t - _ownedClickT, _clickMacro, firstLine)) return;   // the macro's own call: part of the click, as in the plan
+        bool takenByClick = false;   // the LISP a click started is part of the click, as the plan has it (Plan.ClickTakesLisp)
         if (t >= 0)
         {
-            if (type == "lisp_start" && !_candidate && _clickT >= 0 && lispDepth == 0 && t - _clickT <= 1000) { _candidate = true; _lispBase = Count; }
+            if (type == "lisp_start" && !_candidate && _clickT >= 0 && lispDepth == 0 && commandDepth == 0 && t - _clickT <= Plan.LispClickMs && Plan.IsLispMacro(_clickMacro, firstLine)) { _candidate = true; _lispBase = Count; takenByClick = true; _ownedClickAt = _clickT; }
             else if (!(_candidate && lispDepth > 0)) { _candidate = false; _chain = false; }   // a command the candidate LISP runs before SCRIPT does not end the candidate
             _clickT = type == "ribbon" ? t : -1;
+            if (type == "ribbon") _clickMacro = Plan.CleanMacro(macro);
         }
+        if (takenByClick) { _ownedClickT = _ownedClickAt; return; }
+        _ownedClickT = -1;
         Count++;
         _openPalette = type == "palette_values" ? key : null;
     }
