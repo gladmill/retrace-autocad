@@ -1,6 +1,6 @@
 # Retrace changelog
 
-## Unreleased
+## 0.6.28 (2026-12-23)
 
 - The icons on the Quick Access Toolbar are drawn whole; only their upper left quarter showed.
 - **A checkpoint waiting for a running command is no longer lost when you stop**: Stop cancels the command, and the checkpoint is taken before the recording closes.
