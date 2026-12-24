@@ -39,7 +39,7 @@ public class LayerRulesTests
     [
         new(@"\bConsole\.", System.Text.RegularExpressions.RegexOptions.None, TimeSpan.FromSeconds(2)),
         new(@"Environment\.Exit|SetData\(|Process\.Start|ProcessStartInfo", System.Text.RegularExpressions.RegexOptions.None, TimeSpan.FromSeconds(2)),
-        new(@"new\s+(System\.Text\.RegularExpressions\.)?Regex\(|(?<![\w.])Regex\.(Match|Matches|IsMatch|Replace|Split)\(", System.Text.RegularExpressions.RegexOptions.None, TimeSpan.FromSeconds(2)),
+        new(@"new\s+(System\.Text\.RegularExpressions\.)?Regex\(|(?<![\w.])(System\.Text\.RegularExpressions\.)?Regex\.(Match|Matches|IsMatch|Replace|Split)\(", System.Text.RegularExpressions.RegexOptions.None, TimeSpan.FromSeconds(2)),
     ];
 
     [Theory]

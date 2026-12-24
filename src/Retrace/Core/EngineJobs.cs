@@ -153,10 +153,14 @@ public static class EngineJobs
     }
 
     /// <summary>One recording -> steps.md next to it (+ Word / Excel). Queued behind any running job.</summary>
-    public static bool WriteSteps(string recording, bool docx, bool xlsx, Action<EngineResult> onDone, out string error) =>
-        Start(_ => EngineRunner.WriteSteps(recording, docx, xlsx), onDone, out error);
+    public static bool WriteSteps(string recording, bool docx, bool xlsx, Action<EngineResult> onDone, out string error, Retrace.Engine.Guide.GuideOptions? options = null) =>
+        Start(_ => EngineRunner.WriteSteps(recording, docx, xlsx, options), onDone, out error);
+
+    /// <summary>One test's documents written again with the current settings, keeping a Word / Excel file a tester changed (<see cref="EngineRunner.WriteAgain"/>). Queued behind any running job.</summary>
+    public static bool WriteAgain(string recording, bool docx, bool xlsx, Retrace.Engine.Guide.GuideOptions options, Action<EngineResult> onDone, out string error) =>
+        Start(_ => EngineRunner.WriteAgain(recording, docx, xlsx, options), onDone, out error);
 
     /// <summary>Word or Excel file from an existing script (a recording.jsonl, a test folder or a steps.md). Queued behind any running job.</summary>
-    public static bool Export(string path, bool docx, bool xlsx, Action<EngineResult> onDone, out string error) =>
-        Start(_ => EngineRunner.Export(path, docx, xlsx), onDone, out error);
+    public static bool Export(string path, bool docx, bool xlsx, Action<EngineResult> onDone, out string error, Retrace.Engine.Guide.GuideOptions? options = null) =>
+        Start(_ => EngineRunner.Export(path, docx, xlsx, options: options), onDone, out error);
 }

@@ -54,7 +54,9 @@ public static class EngineRunner
 
     /// <summary>One recording -> steps.md next to it (pictures renamed after the steps), and optionally steps.docx / steps.xlsx made from it.
     /// <paramref name="sourceMap"/>: an earlier BuildDocs output folder (or its data\sourcemap.json), to link ribbon steps to the reference pages.</summary>
-    public static EngineResult WriteSteps(string recording, bool docx = false, bool xlsx = false, string? sourceMap = null) => Guard(r =>
+    /// <param name="options">how the test document is written (markers, overview page, all pictures; from the settings: <see cref="Retrace.Core.RetraceSettings.GuideOptions"/>); null = the defaults.
+    /// null = the plain documents of the versions before 0.6.29 (no overview, no markers, the many pictures); with options the writers read it: steps.md, steps.docx and steps.xlsx are written from the assembly guide (<see cref="Retrace.Engine.Guide.GuideSource"/>); when the guide cannot be built, the plain documents are written and a warning says so.</param>
+    public static EngineResult WriteSteps(string recording, bool docx = false, bool xlsx = false, Retrace.Engine.Guide.GuideOptions? options = null, string? sourceMap = null) => Guard(r =>
     {
         List<string> files;
         try { files = RecordingReader.Expand([recording]); }
@@ -63,12 +65,21 @@ public static class EngineRunner
         var index = LoadMap(sourceMap, r);
         if (r.Error != null) return;
         var warnings = new List<string>();
-        var script = ScriptWriter.WriteFor(files[0], index, warnings, out var bad);
+        // steps.md is written from scratch: what a person changed in it is kept as `steps (edited).md`
+        var mdFile = ScriptWriter.PathFor(files[0]);
+        if (Exporter.EditedSince(mdFile))
+        {
+            var copy = Path.Combine(Path.GetDirectoryName(mdFile)!, "steps (edited).md");
+            for (int i = 2; File.Exists(copy) && File.ReadAllText(copy) != File.ReadAllText(mdFile); i++) copy = Path.Combine(Path.GetDirectoryName(mdFile)!, $"steps (edited {i}).md");
+            File.Copy(mdFile, copy, true);
+            r.Warn($"steps.md was edited: your version is kept as {Path.GetFileName(copy)}, and steps.md is written again from the recording");
+        }
+        var script = ScriptWriter.WriteFor(files[0], index, warnings, out var bad, options, out var guide);
         if (bad > 0) r.Warn($"{bad} unreadable line(s) skipped");
         foreach (var w in warnings) r.Warn(w);
         r.Script = script;
         r.Info($"script:   {script}");
-        if (docx || xlsx) Exporter.Export(script, docx, xlsx, r);
+        if (docx || xlsx) Exporter.Export(script, docx, xlsx, r, null, guide, options);
     });
 
     /// <summary>Renames checkpoints in a recording (event n -> name; empty = its automatic name), then writes its steps.md again, and steps.docx /
@@ -76,7 +87,7 @@ public static class EngineRunner
     /// wrote it (a tester may have filled in results) is kept and named in a warning. Fails only when the names could not be saved; when
     /// writing the steps or files fails afterwards, the names are saved and the result carries a warning.</summary>
     public static EngineResult RenameCheckpoints(string recording, IReadOnlyDictionary<long, string> names, bool docx = false, bool xlsx = false,
-        IReadOnlyDictionary<long, Retrace.Core.CheckEdits>? checks = null) => Guard(r =>
+        IReadOnlyDictionary<long, Retrace.Core.CheckEdits>? checks = null, Retrace.Engine.Guide.GuideOptions? options = null) => Guard(r =>
     {
         if (!File.Exists(recording)) { r.Fail($"not found: {recording}"); return; }
         int changed;
@@ -85,21 +96,9 @@ public static class EngineRunner
         r.Info($"renamed:  {changed} checkpoint(s)");
         var dir = Path.GetDirectoryName(recording) ?? "";
         var md = Path.Combine(dir, TestFolders.StepsFile);
-        bool Want(string file, bool setting)
-        {
-            var path = Path.Combine(dir, file);
-            if (!File.Exists(path)) return setting;
-            // Without a stamp (written by an older version), a file newer than steps.md was edited.
-            var own = Exporter.WrittenByRetrace(path)
-                      ?? !(File.Exists(md) && File.GetLastWriteTimeUtc(path) > File.GetLastWriteTimeUtc(md).AddMinutes(2));
-            if (own) return true;
-            Exporter.MarkKept(path);
-            r.Warn($"{file} was changed after Retrace wrote it, so it was kept (results filled in?). Open test makes a new one.");
-            return false;
-        }
-        bool d = Want("steps.docx", docx), x = Want("steps.xlsx", xlsx);
+        bool d = WantFile(dir, md, "steps.docx", docx, r), x = WantFile(dir, md, "steps.xlsx", xlsx, r);
         EngineResult steps;
-        try { steps = WriteSteps(recording, d, x); }
+        try { steps = WriteSteps(recording, d, x, options); }
         catch (Exception ex) { r.Warn($"the names are saved, but the steps were not written again: {ex.Message}"); return; }
         r.Script = steps.Script; r.Docx = steps.Docx; r.Xlsx = steps.Xlsx;
         foreach (var m in steps.Messages) r.Info(m);
@@ -107,17 +106,59 @@ public static class EngineRunner
         if (steps.Error != null) r.Warn($"the names are saved, but the steps were not written again: {steps.Error}");
     });
 
+    /// <summary>Whether steps.docx / steps.xlsx may be written: a file that is not there follows the setting; one Retrace wrote is rewritten; one a tester changed after Retrace wrote it (results filled in)
+    /// is kept, marked as kept, and named in a warning. Without a stamp (written by an older version), a file newer than steps.md was edited.</summary>
+    static bool WantFile(string dir, string md, string file, bool setting, EngineResult r)
+    {
+        var path = Path.Combine(dir, file);
+        if (!File.Exists(path)) return setting;
+        var own = Exporter.WrittenByRetrace(path)
+                  ?? !(File.Exists(md) && File.GetLastWriteTimeUtc(path) > File.GetLastWriteTimeUtc(md).AddMinutes(2));
+        if (own) return true;
+        Exporter.MarkKept(path);
+        r.Warn($"{file} was changed after Retrace wrote it, so it was kept (results filled in?). Open test makes a new one.");
+        return false;
+    }
+
+    /// <summary>The documents of one test written again with the current settings (Open test: Write documents again): steps.md, and steps.docx / steps.xlsx when they exist or
+    /// <paramref name="docx"/> / <paramref name="xlsx"/> ask for them, except one a tester changed after Retrace wrote it, which is kept and named in a warning. The pictures of the recording
+    /// are not touched (they are saved clean), only what is drawn on them for the documents. The messages say what was written.</summary>
+    public static EngineResult WriteAgain(string recording, bool docx, bool xlsx, Retrace.Engine.Guide.GuideOptions? options = null) => Guard(r =>
+    {
+        if (!File.Exists(recording)) { r.Fail($"not found: {recording}"); return; }
+        var dir = Path.GetDirectoryName(Path.GetFullPath(recording)) ?? "";
+        var md = Path.Combine(dir, TestFolders.StepsFile);
+        bool d = WantFile(dir, md, "steps.docx", docx, r), x = WantFile(dir, md, "steps.xlsx", xlsx, r);
+        var steps = WriteSteps(recording, d, x, options);
+        r.Script = steps.Script; r.Docx = steps.Docx; r.Xlsx = steps.Xlsx;
+        foreach (var m in steps.Messages) r.Info(m);
+        foreach (var w in steps.Warnings) r.Warn(w);
+        if (steps.Error != null) r.Fail(steps.Error);
+    });
+
     /// <summary>Word and / or Excel version of an existing script. <paramref name="path"/> is a recording.jsonl, a test folder or a steps.md
     /// (a recording without a script gets one first). Neither flag set means both.</summary>
-    public static EngineResult Export(string path, bool docx, bool xlsx, Action<string, string>? replace = null) => Guard(r =>
+    public static EngineResult Export(string path, bool docx, bool xlsx, Action<string, string>? replace = null, Retrace.Engine.Guide.GuideOptions? options = null) => Guard(r =>
     {
         if (!docx && !xlsx) docx = xlsx = true;
         var warnings = new List<string>();
-        var steps = Exporter.ResolveSteps(path, warnings, out var error);
+        var steps = Exporter.ResolveSteps(path, warnings, out var error, options);
         foreach (var w in warnings) r.Warn(w);
         if (steps == null) { r.Fail(error ?? $"not found: {path}"); return; }
         r.Script = steps;
-        Exporter.Export(steps, docx, xlsx, r, replace);
+        // the Word file is the assembly guide of the recording beside the script, when there is one
+        Retrace.Engine.Guide.GuideDoc? guide = null;
+        var recording = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(steps)) ?? "", TestFolders.RecordingFile);
+        bool edited = Exporter.EditedSince(steps);
+        if (edited && docx)
+            r.Warn("steps.md was edited, so the Word file follows it and has the plain layout; Write documents again makes the guide and replaces the edits");
+        if (docx && options != null && !edited && File.Exists(recording))
+        {
+            var gw = new List<string>();
+            guide = Retrace.Engine.Guide.GuideSource.Create(recording, options, gw);
+            foreach (var w in gw) r.Warn(w);
+        }
+        Exporter.Export(steps, docx, xlsx, r, replace, guide, options);
     });
 
     /// <summary>The Tdoc training document: the Word file for a `tdoc.json` (<see cref="TrainingManifest"/>). Pictures are looked up beside the manifest;

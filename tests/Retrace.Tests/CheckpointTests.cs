@@ -194,6 +194,38 @@ public class CheckpointTests : IDisposable
         Assert.Contains("**Check:** Grid", File.ReadAllText(Path.Combine(dir, "steps.md")));
     }
     [Fact]
+    public void WriteAgain_rewrites_the_steps_and_the_files_that_exist_and_keeps_an_edited_one()
+    {
+        var rec = Recording();
+        var dir = Path.GetDirectoryName(rec)!;
+        Assert.True(EngineRunner.WriteSteps(rec, docx: true, xlsx: true).Success);
+        File.Delete(Path.Combine(dir, "steps.md"));
+        var xlsx = Path.Combine(dir, "steps.xlsx");
+        File.SetLastWriteTimeUtc(xlsx, DateTime.UtcNow.AddHours(1));   // a tester saved results in it
+        var before = File.ReadAllBytes(xlsx);
+        var r = EngineRunner.WriteAgain(rec, docx: false, xlsx: false, new Retrace.Engine.Guide.GuideOptions { Overview = false });
+        Assert.True(r.Success, r.Error);
+        Assert.True(File.Exists(Path.Combine(dir, "steps.md")));   // written again
+        Assert.NotNull(r.Script);
+        Assert.NotNull(r.Docx);   // it exists and is Retrace's own: rewritten although the setting is off
+        Assert.Null(r.Xlsx);
+        Assert.Equal(before, File.ReadAllBytes(xlsx));
+        Assert.Contains(r.Warnings, w => w.Contains("steps.xlsx was changed after Retrace wrote it"));
+    }
+
+    [Fact]
+    public void WriteAgain_writes_a_file_that_is_not_there_when_the_setting_asks_and_fails_for_a_missing_recording()
+    {
+        var rec = Recording();
+        var dir = Path.GetDirectoryName(rec)!;
+        var r = EngineRunner.WriteAgain(rec, docx: true, xlsx: false);
+        Assert.True(r.Success, r.Error);
+        Assert.True(File.Exists(Path.Combine(dir, "steps.docx")));
+        Assert.False(File.Exists(Path.Combine(dir, "steps.xlsx")));
+        Assert.False(EngineRunner.WriteAgain(Path.Combine(dir, "nothing.jsonl"), true, true).Success);
+    }
+
+    [Fact]
     public void An_edited_Excel_file_stays_kept_on_every_later_rename()
     {
         var rec = Recording();

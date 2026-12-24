@@ -11,7 +11,7 @@ namespace Retrace.AutoCad;
 /// (CMDACTIVE, less what ran when the session began) and, in a replay, no more text of the step waiting to be sent. The view change is then part of that command's undo group, so a typed UNDO still
 /// takes back the command's work and the view with it. Everything else (a script chain, a dialog, another drawing in front) is retried when the drawing is quiet (<see cref="Pump"/>) and dropped
 /// after <see cref="ReadyExpireMs"/>; that zoom is an undo step of its own.</para>
-/// Never in the middle of a command, in a layout, with another drawing in front or at shutdown. A missed end event cannot keep a drawing "busy": an entry that counts a running command while the
+/// Never in the middle of a command, in a layout (except lastEntity:NN in paper space: <see cref="PostZoom"/> decides), with another drawing in front or at shutdown. A missed end event cannot keep a drawing "busy": an entry that counts a running command while the
 /// drawing has been quiet for a while is taken as ended, and one whose drawing was replaced is reset.</summary>
 sealed class RecordZoomDriver
 {

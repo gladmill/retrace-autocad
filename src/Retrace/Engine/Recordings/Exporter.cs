@@ -7,7 +7,7 @@ public static class Exporter
     public const string XlsxName = "steps.xlsx";
 
     /// <summary>The script an export reads: a steps.md as given; for a folder or a recording.jsonl its script (written first if it does not exist yet).</summary>
-    public static string? ResolveSteps(string input, List<string> warnings, out string? error)
+    public static string? ResolveSteps(string input, List<string> warnings, out string? error, Retrace.Engine.Guide.GuideOptions? options = null)
     {
         error = null;
         input = Path.GetFullPath(input);
@@ -21,7 +21,7 @@ public static class Exporter
         {
             if (!File.Exists(input)) { error = $"not found: {input}"; return null; }
             var steps = ScriptWriter.PathFor(input);
-            return File.Exists(steps) ? steps : ScriptWriter.WriteFor(input, null, warnings, out _);
+            return File.Exists(steps) ? steps : ScriptWriter.WriteFor(input, null, warnings, out _, options, out _);
         }
         if (File.Exists(input)) return input;
         error = $"not found: {input}";
@@ -81,6 +81,9 @@ public static class Exporter
     /// <summary>Marks <paramref name="file"/> as written by Retrace just now.</summary>
     public static void MarkWritten(string file) { if (File.Exists(file)) WriteStamp(file, Fingerprint(file)); }
 
+    /// <summary>True when a person changed <paramref name="file"/> after Retrace wrote it. A file with no stamp (written by an older version) counts as not changed.</summary>
+    public static bool EditedSince(string file) => File.Exists(file) && WrittenByRetrace(file) == false;
+
     /// <summary>Marks <paramref name="file"/> as someone's: later saves keep it too.</summary>
     public static void MarkKept(string file) => WriteStamp(file, "kept");
 
@@ -93,9 +96,24 @@ public static class Exporter
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return false; }
     }
 
+    /// <summary>The Word file: the assembly guide when there is one; when it cannot be written, the plain document of steps.md (and a warning).</summary>
+    static void WriteDocx(StepsDoc doc, Retrace.Engine.Guide.GuideDoc? guide, Retrace.Engine.Guide.GuideOptions? options, string target, EngineResult r)
+    {
+        if (guide != null)
+        {
+            try { Retrace.Engine.Guide.GuideDocx.Write(guide, target, options); return; }
+            catch (Exception ex) when (ex is not (IOException or UnauthorizedAccessException or OutOfMemoryException))
+            {
+                r.Warn($"the picture-first Word document could not be written ({ex.GetType().Name}: {ex.Message}); wrote the plain one");
+                try { File.Delete(target); } catch (Exception e2) when (e2 is IOException or UnauthorizedAccessException) { }
+            }
+        }
+        ExportDocx.Write(doc, target);
+    }
+
     /// <summary>Writes the chosen files next to <paramref name="stepsMd"/>, recording what it did in <paramref name="r"/> (Docx / Xlsx paths, notes, Error).
     /// Returns false on failure. <paramref name="replace"/> is the move onto the real name (a seam for tests).</summary>
-    public static bool Export(string stepsMd, bool docx, bool xlsx, EngineResult r, Action<string, string>? replace = null)
+    public static bool Export(string stepsMd, bool docx, bool xlsx, EngineResult r, Action<string, string>? replace = null, Retrace.Engine.Guide.GuideDoc? guide = null, Retrace.Engine.Guide.GuideOptions? options = null)
     {
         var folder = Path.GetDirectoryName(Path.GetFullPath(stepsMd)) ?? "";
         var baseName = Path.GetFileNameWithoutExtension(stepsMd);
@@ -109,7 +127,7 @@ public static class Exporter
             var target = Path.Combine(folder, baseName + ext);
             try
             {
-                string path = WriteAtomic(target, ext == ".docx" ? t => ExportDocx.Write(doc, t) : t => ExportXlsx.Write(doc, folder, t), out var fell, replace);
+                string path = WriteAtomic(target, ext == ".docx" ? t => WriteDocx(doc, guide, options, t, r) : t => ExportXlsx.Write(doc, folder, t), out var fell, replace);
                 if (!fell) MarkWritten(path);
                 if (fell) r.Warn($"{Path.GetFileName(target)} is open in {(ext == ".docx" ? "Word" : "Excel")}; wrote {Path.GetFileName(path)} instead (close the old one to get the usual name)");
                 r.Info($"{label + ":",-9} {path}");

@@ -72,13 +72,42 @@ public sealed class RetraceSettings
     /// and into the step pictures of a recording and of Tdoc. Off by default; off draws nothing anywhere.</summary>
     [JsonPropertyName("showClickArrows")] public bool ShowClickArrows { get; set; } = false;
 
-    /// <summary>The test document (steps.md and its `screenshots` folder, made while recording) gets a green rectangle and arrow on each picture, showing where the click was (the ribbon button, a tree or list item,
-    /// a push button, a palette control). On by default; off draws nothing on those pictures. Separate from <see cref="ShowClickArrows"/>, which is the training document's (Tdoc) and the live replay arrow.</summary>
-    [JsonPropertyName("testDocArrows")] public bool TestDocArrows { get; set; } = true;
+    /// <summary>Which markers the pictures of the test document show (the letters of <see cref="Markers.All"/>: c click, i input, p picked point, e selected object, r result). "cipre" (all, the default); "" = none.
+    /// The pictures are saved clean while recording, so this is applied when a document is written and can be changed later: write the document again (Open test: Write documents again).
+    /// A file without this key but with the old `testDocArrows` or `drawingClickArrows` set to false starts with c and i off, or p, e and r off. Only this key is written.</summary>
+    [JsonPropertyName("markers")] public string PictureMarkers
+    {
+        get => _markers ?? FromOldKeys();
+        set => _markers = value == null ? null : Retrace.Core.Markers.Clean(value);
+    }
+    string? _markers;
 
-    /// <summary>The pictures of the test document (made while recording) that show the drawing after a mouse click in the drawing (a point, an object pick, the corners of a window selection) get a green arrow ending on the picked
-    /// spot, drawn into the saved image. On by default; off leaves those pictures plain. Its own switch: <see cref="TestDocArrows"/> (ribbon, dialog and palette clicks) does not turn it on or off, and the reverse.</summary>
-    [JsonPropertyName("drawingClickArrows")] public bool DrawingClickArrows { get; set; } = true;
+    string FromOldKeys()
+    {
+        var m = Retrace.Core.Markers.All;
+        if (_oldTestDocArrows == false) m = m.Replace("c", "").Replace("i", "");
+        if (_oldDrawingArrows == false) m = m.Replace("p", "").Replace("e", "").Replace("r", "");
+        return m;
+    }
+
+    // The two keys the markers replace. Read from an old file (set only, so they are never written again).
+    bool? _oldTestDocArrows, _oldDrawingArrows;
+    [JsonPropertyName("testDocArrows")] public bool OldTestDocArrows { set => _oldTestDocArrows = value; }
+    [JsonPropertyName("drawingClickArrows")] public bool OldDrawingClickArrows { set => _oldDrawingArrows = value; }
+
+    /// <summary>Some of the recording's own pictures show a click (c or i markers on): the recorder still takes the control boxes it needs for them.</summary>
+    [JsonIgnore] public bool TestDocArrows => PictureMarkers.IndexOfAny(new[] { 'c', 'i' }) >= 0;
+    /// <summary>Some picks in the drawing are marked (p, e or r markers on).</summary>
+    [JsonIgnore] public bool DrawingClickArrows => PictureMarkers.IndexOfAny(new[] { 'p', 'e', 'r' }) >= 0;
+
+    /// <summary>The test document starts with an overview page (title, what you need, what you get, the legend, the stages). On by default.</summary>
+    [JsonPropertyName("overviewPage")] public bool OverviewPage { get; set; } = true;
+
+    /// <summary>Under each composed picture of a step, also show every picture of the step. Off by default.</summary>
+    [JsonPropertyName("allPictures")] public bool AllPictures { get; set; }
+
+    /// <summary>How the documents are written, from the settings above.</summary>
+    public Retrace.Engine.Guide.GuideOptions GuideOptions() => new() { PictureMarkers = PictureMarkers, Overview = OverviewPage, AllPictures = AllPictures };
 
     /// <summary>How the pictures of the test document (made while recording) and of the training document (Tdoc) are cropped: "smart" (the default: zoom on what was clicked: a ribbon click shows the
     /// button, its panel and the tab row, a palette click the whole palette with some surroundings, every picture a 1:1 crop; dialog pictures and pictures of the drawing stay as they are) or "classic" (one picture of the whole AutoCAD window per step, never a second close-up). See <see cref="SmartCrop"/>. A value in the file that is none of the spellings reads as "classic"; a file without the key gets the default. A recording whose header has no screenshotMode was made with classic (<see cref="SettingsHeader.ModeOf"/>).</summary>

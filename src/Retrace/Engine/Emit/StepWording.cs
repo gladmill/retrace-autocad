@@ -198,7 +198,7 @@ public static class StepWording
     }
 
     /// <summary>True when the recorder took a picture of a click inside the dialog (a tree / list item, a button): the dialog's changes are then written one bullet per click, each with its picture.</summary>
-    static bool HasPictures(RecordingStep dlg) => dlg.Picks.Any(p => p.Shots.Count > 0) || dlg.Clicks.Any(c => c.Shots.Count > 0);
+    internal static bool HasPictures(RecordingStep dlg) => dlg.Picks.Any(p => p.Shots.Count > 0) || dlg.Clicks.Any(c => c.Shots.Count > 0);
 
     /// <summary>One sub-item per click in the order the person made them (a tree or list item they clicked, then the button), each followed by its picture: the dialog as it looked after that click.
     /// A value that a picked item set is not written a second time with the click after it. The changes after the last click follow.</summary>
@@ -238,7 +238,7 @@ public static class StepWording
 
     /// <summary>The value a picked item set: the same control, and the value it ended on is that very item (a click on A, then an arrow key to B, ends on B: that value is not A's, and stays with the next click).
     /// A pick whose text could not be read (a row number only) explains the control's value.</summary>
-    static bool Explains(RecordingDialogPick p, RecordingDialogValue v)
+    internal static bool Explains(RecordingDialogPick p, RecordingDialogValue v)
     {
         if (p.Kind != v.Kind || !string.Equals(p.Label, v.Label, StringComparison.OrdinalIgnoreCase)) return false;
         if (p.Item.Length == 0) return true;

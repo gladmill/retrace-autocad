@@ -78,7 +78,7 @@ public sealed partial class Commands
         { Done(false, "This test is still being recorded. Stop it first (RETRACESTOP)."); return false; }
         var copy = names.ToDictionary(kv => kv.Key, kv => kv.Value);
         var checksCopy = checks?.ToDictionary(kv => kv.Key, kv => kv.Value);
-        if (!EngineJobs.Start(_ => { var s = RetraceSettings.Load(); return EngineRunner.RenameCheckpoints(recording, copy, s.ExportDocx, s.ExportXlsx, checksCopy); }, r =>
+        if (!EngineJobs.Start(_ => { var s = RetraceSettings.Load(); return EngineRunner.RenameCheckpoints(recording, copy, s.ExportDocx, s.ExportXlsx, checksCopy, s.GuideOptions()); }, r =>
             {
                 if (r.Success)
                 {

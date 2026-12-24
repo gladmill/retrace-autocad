@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Draws composed step pictures (Scene) with SceneRender, outside AutoCAD and outside Retrace.sln, so they can be looked at on any Windows machine.
+       Links the contract files and the renderer only: no Autodesk types, no packages. Not part of the plugin bundle.
+       Usage: see README.md here. Build: dotnet build -c Release (needs the .NET 8 SDK or newer, Windows). -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <LangVersion>12</LangVersion>
+    <RootNamespace>SceneHarness</RootNamespace>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+  </PropertyGroup>
+  <ItemGroup>
+    <Using Include="System.IO" />
+    <Compile Include="..\..\src\Retrace\Core\ClickArrow.cs" Link="Contract\ClickArrow.cs" />
+    <Compile Include="..\..\src\Retrace\Core\ShotMarks.cs" Link="Contract\ShotMarks.cs" />
+    <Compile Include="..\..\src\Retrace\Engine\Guide\GuideModel.cs" Link="Contract\GuideModel.cs" />
+    <Compile Include="..\..\src\Retrace\Engine\Guide\Scene.cs" Link="Contract\Scene.cs" />
+    <Compile Include="..\..\src\Retrace\AutoCad\SceneRender.cs" Link="SceneRender.cs" />
+    <Compile Include="..\..\src\Retrace\Ui\TestDocumentGroup.cs" Link="TestDocumentGroup.cs" />
+  </ItemGroup>
+</Project>

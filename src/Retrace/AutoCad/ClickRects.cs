@@ -86,5 +86,9 @@ static class ClickRects
     }
 
     /// <summary>A window's own rectangle (a push button).</summary>
+    [DllImport("user32.dll")] static extern IntPtr GetParent(IntPtr h);
+    /// <summary>The window's parent (zero for none).</summary>
+    public static IntPtr ParentOf(IntPtr h) { try { return GetParent(h); } catch (Exception) { return IntPtr.Zero; } }
+
     public static ScreenRect? Window(IntPtr h) => h != IntPtr.Zero && GetWindowRect(h, out var r) && r.Right > r.Left && r.Bottom > r.Top ? new ScreenRect(r.Left, r.Top, r.Right, r.Bottom) : null;
 }

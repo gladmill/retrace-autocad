@@ -23,6 +23,7 @@ sealed class SettingsWindow : Window
     }
 
     readonly List<Row> _rows = new();
+    readonly TestDocumentGroup _testDoc;
     readonly CheckBox _shots = new() { Content = "Take screenshots while recording (saved in the test folder, used by steps.md)", Margin = new Thickness(0, 10, 0, 0) };
     readonly CheckBox _autoFill = new() { Content = "RETRACERUN fills dialogs with the recorded values and closes them (else you do it)", Margin = new Thickness(0, 6, 0, 0) };
     readonly CheckBox _dialogValues = new() { Content = "Record which values you change in dialogs and palettes (shown in the test script)", Margin = new Thickness(0, 6, 0, 0) };
@@ -35,6 +36,9 @@ sealed class SettingsWindow : Window
     readonly CheckBox _review = new() { Content = "After Stop, show the checkpoints so you can rename them", Margin = new Thickness(0, 6, 0, 0), ToolTip = "Opens the checkpoints window when a recording with checkpoints stops. RETRACECHECKPOINTS opens it any time." };
     readonly CheckBox _statusBoard = new() { Content = "Write Retrace's state to the AutoCAD status board", Margin = new Thickness(0, 6, 0, 0), ToolTip = "retrace-<acad pid>.json in %ProgramData%\\Gladmill\\acad-status (or the folder ACAD_STATUS_DIR names): what Retrace is doing, refreshed every few seconds. Off: nothing is written." };
     readonly ComboBox _postZoom = new() { Margin = new Thickness(0, 4, 0, 0), ToolTip = "Applies when a replay (Run test, Step, a suite, Tdoc) has run its last step and model space is current: the view is set before the end-of-test pictures. Never while recording, never in a layout, and it never changes the verdict." };
+    readonly ComboBox _postZoomCtx = new() { Margin = new Thickness(8, 4, 0, 0), MinWidth = 250, ToolTip = ContextTip };
+    readonly ComboBox _recordZoomCtx = new() { Margin = new Thickness(8, 4, 0, 0), MinWidth = 250, ToolTip = ContextTip };
+    const string ContextTip = "Only for \"zoom to the last created object\". \"Fill the view with the object\": the view shows the object and a margin. \"Object in context\": the view is centred on the object and is that share of the width and of the height of the drawing's extents (model space as it is now), so the object shows in the drawing; it grows when the object itself is larger, so the object is always whole. Model space only.";
     readonly ComboBox _recordZoom = new() { Margin = new Thickness(0, 4, 0, 0), ToolTip = "Applies while recording and while a replay runs (Run test, Step, a suite, Tdoc): after a command that created model-space objects has ended and the drawing is quiet, the view is set (never during a command, never in a layout), so the pictures show what was just made. It writes nothing to the recording and never changes a verdict. A drawing you zoom this way counts as modified." };
     static readonly (string Value, string Text)[] RecordZoomChoices =
     {
@@ -42,6 +46,26 @@ sealed class SettingsWindow : Window
         (PostTestZoomModes.Extents, "While a test runs: zoom to extents after each command that creates objects"),
         (PostTestZoomModes.LastEntity, "While a test runs: zoom to the last created object after each command"),
     };
+    /// <summary>The second drop-down beside a zoom drop-down: plain last created object, or the object in context at a share of the drawing extents.</summary>
+    static readonly string[] ContextChoices = new[] { "Fill the view with the object" }.Concat(PostTestZoomModes.AllowedPercents.Select(p => $"Object in context: {p} % of the drawing")).ToArray();
+    static StackPanel ZoomRow(ComboBox main, ComboBox ctx, string value, (string Value, string Text)[] choices)
+    {
+        main.MinWidth = 400;   // a fixed width: the second drop-down must not jump when a shorter choice is picked
+        foreach (var t in ContextChoices) ctx.Items.Add(t);
+        var pct = PostTestZoomModes.PercentOf(value);
+        ctx.SelectedIndex = pct is { } p ? 1 + Array.IndexOf(PostTestZoomModes.AllowedPercents, p) : 0;
+        void Sync() => ctx.IsEnabled = main.SelectedIndex >= 0 && choices[main.SelectedIndex].Value == PostTestZoomModes.LastEntity;
+        main.SelectionChanged += (_, _) => Sync();
+        Sync();
+        return new StackPanel { Orientation = Orientation.Horizontal, Children = { main, ctx } };
+    }
+    static string ZoomMode(string value) => PostTestZoomModes.PercentOf(value) != null ? PostTestZoomModes.LastEntity : value;
+    static string ZoomValue(ComboBox main, ComboBox ctx, (string Value, string Text)[] choices)
+    {
+        if (main.SelectedIndex < 0) return PostTestZoomModes.None;
+        var v = choices[main.SelectedIndex].Value;
+        return v == PostTestZoomModes.LastEntity && ctx.SelectedIndex > 0 ? PostTestZoomModes.LastEntityInContext(PostTestZoomModes.AllowedPercents[ctx.SelectedIndex - 1]) : v;
+    }
     static readonly (string Value, string Text)[] PostZoomChoices =
     {
         (PostTestZoomModes.None, "After a test: leave the view as it is"),
@@ -58,8 +82,6 @@ sealed class SettingsWindow : Window
     readonly CheckBox _xlsx = new() { Content = "Also write Excel (.xlsx)", Margin = new Thickness(0, 6, 0, 0), ToolTip = "steps.xlsx next to steps.md: one row per step with a PASS / FAIL column." };
     readonly CheckBox _tdocFront = new() { Content = "Bring the step's windows to the front before each picture", Margin = new Thickness(0, 4, 0, 0), ToolTip = "AutoCAD, the dialog being filled and the palette are put on top (a dialog that is off screen is moved onto it), and Retrace's own replay window stays out of the picture." };
     readonly CheckBox _showClickArrows = new() { Content = "Draw a green arrow at each click while a test replays", Margin = new Thickness(0, 6, 0, 0), ToolTip = "A green arrow points at the control Retrace clicks or fills (buttons, fields, tabs, tree items). It also appears in step pictures and Tdoc pictures. Off: nothing is drawn." };
-    readonly CheckBox _testDocArrows = new() { Content = "Draw a green rectangle and arrow at each click in the test document pictures", Margin = new Thickness(0, 6, 0, 0), ToolTip = "While recording: the pictures under the steps of steps.md show a green rectangle around what was clicked (ribbon button, tree or list item, button) and an arrow pointing at it. Off: the pictures are plain." };
-    readonly CheckBox _drawingArrows = new() { Content = "Draw a green arrow at each click in the drawing in the test document pictures", Margin = new Thickness(0, 6, 0, 0), ToolTip = "While recording: a picture under a step of steps.md that shows the drawing after a mouse click in it (a point, an object, a corner of a window selection) gets a green arrow ending on the clicked spot. When the spot cannot be placed on the picture, no arrow is drawn. Off: those pictures are plain." };
     readonly CheckBox _tdocAnnotate = new() { Content = "Draw green numbered boxes where the reader gives input", Margin = new Thickness(0, 4, 0, 0), ToolTip = "On the ribbon button, the command line, each dialog field that is filled and the button that closes the dialog. The legend under the picture says what each number is." };
     readonly TextBox _tdocDelay = new() { Width = 70, Padding = new Thickness(3), Margin = new Thickness(8, 0, 0, 0), ToolTip = "Milliseconds to wait before each picture and between steps, so tool tips are gone and dialogs are drawn. 0 to 10000." };
     readonly TextBox _suiteTimeout = new() { Width = 70, Padding = new Thickness(3), Margin = new Thickness(8, 0, 0, 0), ToolTip = "RETRACESUITE: a test step that runs longer than this many seconds is cancelled and the test is recorded as ERROR. 5 to 3600." };
@@ -146,14 +168,10 @@ sealed class SettingsWindow : Window
         root.Children.Add(_statusBoard);
         _showClickArrows.IsChecked = current.ShowClickArrows;
         root.Children.Add(_showClickArrows);
-        _testDocArrows.IsChecked = current.TestDocArrows;
-        root.Children.Add(_testDocArrows);
-        _drawingArrows.IsChecked = current.DrawingClickArrows;
-        root.Children.Add(_drawingArrows);
         _docx.IsChecked = current.ExportDocx;
-        root.Children.Add(_docx);
         _xlsx.IsChecked = current.ExportXlsx;
-        root.Children.Add(_xlsx);
+        _testDoc = new TestDocumentGroup(current.PictureMarkers, current.OverviewPage, current.AllPictures, _docx, _xlsx);
+        root.Children.Add(_testDoc.Box);
 
         var tdoc = new StackPanel { Margin = new Thickness(6) };
         _tdocFront.IsChecked = current.TdocBringToFront;
@@ -176,14 +194,14 @@ sealed class SettingsWindow : Window
         root.Children.Add(new GroupBox { Header = "Test suites (RETRACESUITE)", Margin = new Thickness(0, 12, 0, 0), Content = suite });
 
         foreach (var (_, text) in PostZoomChoices) _postZoom.Items.Add(text);
-        _postZoom.SelectedIndex = Math.Max(0, Array.FindIndex(PostZoomChoices, c => c.Value == current.PostTestZoom));
+        _postZoom.SelectedIndex = Math.Max(0, Array.FindIndex(PostZoomChoices, c => c.Value == ZoomMode(current.PostTestZoom)));
         foreach (var (_, text) in ShotModeChoices) _shotMode.Items.Add(text);
         _shotMode.SelectedIndex = Math.Max(0, Array.FindIndex(ShotModeChoices, c => c.Value == current.ScreenshotMode));
         root.Children.Add(new GroupBox { Header = "Screenshot configuration", Margin = new Thickness(0, 12, 0, 0), Content = new StackPanel { Margin = new Thickness(6), Children = { _shotMode } } });
-        root.Children.Add(new GroupBox { Header = "Post test", Margin = new Thickness(0, 12, 0, 0), Content = new StackPanel { Margin = new Thickness(6), Children = { _postZoom } } });
+        root.Children.Add(new GroupBox { Header = "Post test", Margin = new Thickness(0, 12, 0, 0), Content = new StackPanel { Margin = new Thickness(6), Children = { ZoomRow(_postZoom, _postZoomCtx, current.PostTestZoom, PostZoomChoices) } } });
         foreach (var (_, text) in RecordZoomChoices) _recordZoom.Items.Add(text);
-        _recordZoom.SelectedIndex = Math.Max(0, Array.FindIndex(RecordZoomChoices, c => c.Value == current.RecordZoom));
-        root.Children.Add(new GroupBox { Header = "Test record execution", Margin = new Thickness(0, 12, 0, 0), Content = new StackPanel { Margin = new Thickness(6), Children = { _recordZoom } } });
+        _recordZoom.SelectedIndex = Math.Max(0, Array.FindIndex(RecordZoomChoices, c => c.Value == ZoomMode(current.RecordZoom)));
+        root.Children.Add(new GroupBox { Header = "Test record execution", Margin = new Thickness(0, 12, 0, 0), Content = new StackPanel { Margin = new Thickness(6), Children = { ZoomRow(_recordZoom, _recordZoomCtx, current.RecordZoom, RecordZoomChoices) } } });
 
         root.Children.Add(BuildBehaviorGroup(current));
         root.Children.Add(BuildBasicCheckGroup(current));
@@ -458,12 +476,14 @@ sealed class SettingsWindow : Window
         _allWorkspaces.IsChecked = false;
         _statusBoard.IsChecked = true;
         _showClickArrows.IsChecked = false;
-        _testDocArrows.IsChecked = true;
-        _drawingArrows.IsChecked = true;
+        var d = new RetraceSettings();
+        _testDoc.Set(d.PictureMarkers, d.OverviewPage, d.AllPictures);
         _docx.IsChecked = false;
         _xlsx.IsChecked = false;
         _postZoom.SelectedIndex = 0;
         _recordZoom.SelectedIndex = 0;
+        _postZoomCtx.SelectedIndex = 0;
+        _recordZoomCtx.SelectedIndex = 0;
         _shotMode.SelectedIndex = Math.Max(0, Array.FindIndex(ShotModeChoices, c => c.Value == new RetraceSettings().ScreenshotMode));
         _tabPos.SelectedIndex = 0;
         _startTab.SelectedIndex = 0;
@@ -500,8 +520,8 @@ sealed class SettingsWindow : Window
     string RawState() => SettingsClose.State(new object?[]
     {
         _rows.Select(r => r.Box.Text), _shots.IsChecked, _dialogValues.IsChecked, _autoFill.IsChecked, _review.IsChecked, _showUi.IsChecked, _sdiDiscard.IsChecked, _uiPrompts.IsChecked, _loadedCuix.IsChecked,
-        _captureRibbon.IsChecked, _allWorkspaces.IsChecked, _statusBoard.IsChecked, _showClickArrows.IsChecked, _testDocArrows.IsChecked, _drawingArrows.IsChecked, _docx.IsChecked, _xlsx.IsChecked,
-        _tdocFront.IsChecked, _tdocAnnotate.IsChecked, _tdocDelay.Text, _suiteTimeout.Text, _postZoom.SelectedIndex, _recordZoom.SelectedIndex, _shotMode.SelectedIndex, _tabPos.SelectedIndex, _startTab.SelectedIndex, _hideTab.IsChecked,
+        _captureRibbon.IsChecked, _allWorkspaces.IsChecked, _statusBoard.IsChecked, _showClickArrows.IsChecked, _testDoc.State(),
+        _tdocFront.IsChecked, _tdocAnnotate.IsChecked, _tdocDelay.Text, _suiteTimeout.Text, _postZoom.SelectedIndex, _recordZoom.SelectedIndex, _postZoomCtx.SelectedIndex, _recordZoomCtx.SelectedIndex, _shotMode.SelectedIndex, _tabPos.SelectedIndex, _startTab.SelectedIndex, _hideTab.IsChecked,
         _keyValue, _autoDetect.IsChecked, _checkModelSpace.IsChecked, _basicCheck.IsChecked, _basicItems.Select(b => b.Box.IsChecked), _behaviorBoxes.Select(b => b.Box.IsChecked),
         _recordBoxes.Select(b => b.Box.IsChecked), _sysAdd, _sysRemove,
     });
@@ -551,11 +571,12 @@ sealed class SettingsWindow : Window
         s.CaptureAllWorkspaces = _allWorkspaces.IsChecked == true;
         s.StatusBoard = _statusBoard.IsChecked == true;
         s.ShowClickArrows = _showClickArrows.IsChecked == true;
-        s.TestDocArrows = _testDocArrows.IsChecked == true;
-        s.DrawingClickArrows = _drawingArrows.IsChecked == true;
+        s.PictureMarkers = _testDoc.Markers;
+        s.OverviewPage = _testDoc.Overview;
+        s.AllPictures = _testDoc.AllPictures;
         s.ExportDocx = _docx.IsChecked == true;
-        s.RecordZoom = _recordZoom.SelectedIndex >= 0 ? RecordZoomChoices[_recordZoom.SelectedIndex].Value : PostTestZoomModes.None;
-        s.PostTestZoom = _postZoom.SelectedIndex >= 0 ? PostZoomChoices[_postZoom.SelectedIndex].Value : PostTestZoomModes.None;
+        s.RecordZoom = ZoomValue(_recordZoom, _recordZoomCtx, RecordZoomChoices);
+        s.PostTestZoom = ZoomValue(_postZoom, _postZoomCtx, PostZoomChoices);
         s.ExportXlsx = _xlsx.IsChecked == true;
         s.ScreenshotMode = _shotMode.SelectedIndex >= 0 ? ShotModeChoices[_shotMode.SelectedIndex].Value : new RetraceSettings().ScreenshotMode;
         var pos = _tabPos.SelectedIndex >= 0 ? _tabPosValues[_tabPos.SelectedIndex] : RibbonTabPosition.AfterHome;

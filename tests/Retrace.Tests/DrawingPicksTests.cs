@@ -60,7 +60,7 @@ public class DrawingPicksTests
         Assert.Null(DrawingPicks.RetakeSpots("k1", spots, "k2"));   // the view changed since
         Assert.Null(DrawingPicks.RetakeSpots(null, spots, null));   // both unknown: not the same view
         Assert.Null(DrawingPicks.RetakeSpots("k1", spots, null));
-        Assert.Null(DrawingPicks.RetakeSpots("k1", null, "k1"));    // the first picture had none
+        Assert.Null(DrawingPicks.RetakeSpots("k1", (List<(int X, int Y)>?)null, "k1"));    // the first picture had none
     }
 
     [Theory]

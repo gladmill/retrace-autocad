@@ -48,7 +48,10 @@ public static class ExportXlsx
 
         var sheets = wb.Workbook.AppendChild(new Sheets());
         AddSheet(wb, sheets, 1, "Steps", StepsSheet(wb, doc, rescale ?? Rescale, evidence));
-        AddSheet(wb, sheets, 2, "Info", InfoSheet(wb, doc, folder, evidence));
+        // the overview (0.6.29 steps.md) is the second sheet: the Steps sheet stays first (the evidence workbook, its formulas and the print titles refer to it) and the Info sheet stays last
+        bool overview = !doc.Overview.IsEmpty;
+        if (overview) AddSheet(wb, sheets, 2, "Overview", OverviewSheet(wb, doc));
+        AddSheet(wb, sheets, overview ? 3U : 2U, "Info", InfoSheet(wb, doc, folder, evidence));
         wb.Workbook.AppendChild(new DefinedNames(new DefinedName($"Steps!${HeaderRow}:${HeaderRow}") { Name = "_xlnm.Print_Titles", LocalSheetId = 0U }));   // the header row repeats on every printed page
         wb.Workbook.AppendChild(new CalculationProperties { FullCalculationOnLoad = true });
         wb.Workbook.Save();
@@ -208,9 +211,9 @@ public static class ExportXlsx
             var row = new Row { RowIndex = (uint)r };
             if (int.TryParse(s.Label, out var whole)) row.Append(new Cell { CellReference = Ref(0, r), DataType = CellValues.Number, StyleIndex = Centered, CellValue = new CellValue(whole.ToString()) });   // a step number is a number (no "number stored as text" mark)
             else row.Append(Str(0, r, s.Label, Centered));   // 1.1 stays text
-            row.Append(Str(1, r, s.Action, CellBold));
+            row.Append(Str(1, r, s.Marker.Length > 0 ? $"[{s.Marker}] {s.Action}" : s.Action, CellBold));
             row.Append(Str(2, r, s.Where, Cell));
-            row.Append(Str(3, r, s.Details, Cell));
+            row.Append(Str(3, r, DetailsWithMarkers(s), Cell));
             row.Append(Str(4, r, s.Expected, Cell));
             row.Append(Str(PictureCol, r, "", Cell));   // Retrace's own picture of the row sits over this cell; no file name or link under it
             if (s.Picture is { } url && SafeResolve(doc, url) is { } file && File.Exists(file) && ExportDocx.PngSize(file) is { } size)
@@ -270,6 +273,67 @@ public static class ExportXlsx
         part.Worksheet = ws;
         part.Worksheet.Save();
         if (hasPictures) drawingPart.WorksheetDrawing!.Save();
+        return part;
+    }
+
+    /// <summary>The details of a row, each line that is an action with its marker in front ("[i2] Set Spacing to 20.00").</summary>
+    static string DetailsWithMarkers(SheetRow s)
+    {
+        if (s.DetailMarkers == null || s.DetailMarkers.All(m => m.Length == 0)) return s.Details;
+        var lines = s.Details.Split('\n');
+        for (int i = 0; i < lines.Length && i < s.DetailMarkers.Count; i++)
+            if (s.DetailMarkers[i].Length > 0) lines[i] = lines[i].Substring(0, lines[i].Length - lines[i].TrimStart().Length) + $"[{s.DetailMarkers[i]}] " + lines[i].TrimStart();
+        return string.Join("\n", lines);
+    }
+
+    /// <summary>The Overview sheet: what is needed, what the test makes, the markers and the stages with their steps.</summary>
+    static WorksheetPart OverviewSheet(WorkbookPart wb, StepsDoc doc)
+    {
+        var part = wb.AddNewPart<WorksheetPart>();
+        var data = new SheetData();
+        int r = 0;
+        Row Next(double h = 0) { var row = new Row { RowIndex = (uint)++r }; if (h > 0) { row.Height = h; row.CustomHeight = true; } data.Append(row); return row; }
+        var o = doc.Overview;
+        Next(26).Append(Str(0, r, doc.Name, Title));
+        if (o.Needs.Count > 0)
+        {
+            Next();
+            Next().Append(Str(0, r, "You need", Head), Str(1, r, "", Head), Str(2, r, "", Head), Str(3, r, "", Head));
+            foreach (var n in o.Needs) Next().Append(Str(0, r, n, Wrap));
+        }
+        if (o.Products.Count > 0)
+        {
+            Next(); 
+            var h = Next(); h.Append(Str(0, r, "You get: Qty", Head), Str(1, r, "Object", Head), Str(2, r, "Layer", Head), Str(3, r, "Step", Head));
+            foreach (var p in o.Products)
+            {
+                var row = Next();
+                for (int c = 0; c < 4; c++) row.Append(Str(c, r, c < p.Length ? p[c] : "", Cell));
+            }
+        }
+        if (o.Markers.Count > 0)
+        {
+            Next();
+            Next().Append(Str(0, r, "Markers", Head), Str(1, r, "", Head), Str(2, r, "", Head), Str(3, r, "", Head));
+            foreach (var (letter, text) in o.Markers) Next().Append(Str(0, r, letter, CellBold), Str(1, r, text, Cell));
+            if (o.Note.Length > 0) Next().Append(Str(0, r, o.Note, Hint));
+        }
+        if (o.Stages.Count > 0)
+        {
+            Next();
+            Next().Append(Str(0, r, "Stages", Head), Str(1, r, "", Head), Str(2, r, "", Head), Str(3, r, "", Head));
+            foreach (var (title, steps) in o.Stages)
+            {
+                Next().Append(Str(0, r, title, CellBold));
+                foreach (var st in steps) Next().Append(Str(0, r, "", Plain), Str(1, r, st, Cell));
+            }
+        }
+        var ws = new Worksheet(new SheetFormatProperties { DefaultRowHeight = 15D },
+            new Columns(new Column { Min = 1, Max = 1, Width = 24, CustomWidth = true }, new Column { Min = 2, Max = 2, Width = 46, CustomWidth = true },
+                new Column { Min = 3, Max = 3, Width = 24, CustomWidth = true }, new Column { Min = 4, Max = 4, Width = 12, CustomWidth = true }),
+            data);
+        part.Worksheet = ws;
+        part.Worksheet.Save();
         return part;
     }
 

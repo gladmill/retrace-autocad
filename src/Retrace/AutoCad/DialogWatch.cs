@@ -123,6 +123,25 @@ sealed partial class DialogWatch
     /// <summary>Recording time (ms since the session started), for throttling reads from the message hook.</summary>
     public Func<long> Clock { get; set; } = () => 0;
 
+    /// <summary>The rectangles (screen) of the fields the dialog will report as changed, read while it is alive (OK or Enter was just pressed): the picture of the filled dialog gets an `i` mark for each. The recorder takes them with
+    /// <see cref="Confirmed"/>'s picture; nothing is read when it asks for none.</summary>
+    public Action<int, List<(string Key, ScreenRect Rect)>>? FieldBoxes { get; set; }
+
+    /// <summary>Reads the rectangles of the changed fields of <paramref name="e"/> now and hands them to <see cref="FieldBoxes"/>. A Win32 field is its control's window; a WPF one (<paramref name="wpf"/> is the scan just made) its element.
+    /// A field that is not visible (another tab's, a hidden box) or has no rectangle gets none. Never throws.</summary>
+    void NoteFieldBoxes(Entry e, WpfPalette.Scan? wpf = null)
+    {
+        if (FieldBoxes == null || !WantRects) return;
+        try
+        {
+            var changes = e.Tracker.Changes();
+            if (changes.Count == 0) return;
+            var res = wpf != null ? FieldRects.Wpf(wpf, changes) : e.LastScan is { } ls ? FieldRects.Win32(ls, changes) : new List<(string, ScreenRect)>();
+            if (res.Count > 0) FieldBoxes(e.ForN, res);
+        }
+        catch (Exception ex) { Log.Error("dialog field boxes", ex); }
+    }
+
     /// <summary>OK, or Enter / Space / a mnemonic that presses it, in a tracked dialog, before the dialog handles it: (n of its modal_title/modal_enter, dialog window). The recorder
     /// takes the "after" picture here.</summary>
     public Action<int, IntPtr, (int X, int Y)?, ScreenRect?>? Confirmed { get; set; }
@@ -377,7 +396,7 @@ sealed partial class DialogWatch
         }
         Touch(e);
         ReadAtInput(e, now);
-        if (role == "ok") Confirmed?.Invoke(e.ForN, e.Hwnd, m.message == WM_LBUTTONDOWN ? (m.x, m.y) : null, m.message == WM_LBUTTONDOWN && WantRects ? ClickRects.Window(hwnd) : null);   // the point and button of the mouse click that confirms; the dialog's picture points at it
+        if (role == "ok") { NoteFieldBoxes(e); Confirmed?.Invoke(e.ForN, e.Hwnd, m.message == WM_LBUTTONDOWN ? (m.x, m.y) : null, m.message == WM_LBUTTONDOWN && WantRects ? ClickRects.Window(hwnd) : null); }   // the point and button of the mouse click that confirms; the dialog's picture points at it
         else if (m.message == WM_LBUTTONDOWN) NotePick(e, m);
     }
 
@@ -506,7 +525,7 @@ sealed partial class DialogWatch
             SettleIfPending(e, null);
             e.ClosedWith = "ok";
             ReadAtInput(e, now);
-            Confirmed?.Invoke(e.ForN, e.Hwnd, null, null);
+            NoteFieldBoxes(e); Confirmed?.Invoke(e.ForN, e.Hwnd, null, null);
             return;
         }
         ButtonPressed(e, button, now);
@@ -523,7 +542,7 @@ sealed partial class DialogWatch
         if (role == null && !Retrace.Core.DialogButtons.IsHelp(text)) { e.Press = new Pending(focus, text, DialogReader.GetDlgCtrlID(focus), true); return; }
         SettleIfPending(e, null);
         ReadAtInput(e, now);
-        if (role == "ok") Confirmed?.Invoke(e.ForN, e.Hwnd, null, null);
+        if (role == "ok") { NoteFieldBoxes(e); Confirmed?.Invoke(e.ForN, e.Hwnd, null, null); }
     }
 
     void SpaceUp(Entry e, Native.Msg m, long now)
@@ -556,7 +575,7 @@ sealed partial class DialogWatch
         }
         SettleIfPending(e, null);
         ReadAtInput(e, now);
-        if (role == "ok") Confirmed?.Invoke(e.ForN, e.Hwnd, null, null);
+        if (role == "ok") { NoteFieldBoxes(e); Confirmed?.Invoke(e.ForN, e.Hwnd, null, null); }
     }
 
     /// <summary>The press is a click: the dialog is read (fields and buttons in one pass, then the static texts), the click goes out, and the baseline moves to the values read, so the dialog's

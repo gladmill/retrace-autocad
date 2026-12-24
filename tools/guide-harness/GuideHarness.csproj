@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Development tool, not in Retrace.sln and not in the bundle: writes the documents of test folders with the plugin's own engine and renderer, outside AutoCAD (Windows). -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <UseWPF>true</UseWPF>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <LangVersion>latest</LangVersion>
+    <RootNamespace>Retrace.Tools</RootNamespace>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../src/Retrace/Engine/**/*.cs" LinkBase="Engine" />
+    <Compile Include="../../src/Retrace/Core/**/*.cs" LinkBase="Core" />
+    <Compile Include="../../src/Retrace/AutoCad/SceneRender.cs" LinkBase="AutoCad" />
+    <Using Include="System.IO" /><Using Include="Retrace.Engine" /><Using Include="Retrace.Engine.Util" /><Using Include="Retrace.Core" />
+    <PackageReference Include="DocumentFormat.OpenXml" Version="2.16.0" />
+    <PackageReference Include="Markdig" Version="0.38.0" />
+  </ItemGroup>
+</Project>

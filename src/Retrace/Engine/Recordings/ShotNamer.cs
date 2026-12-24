@@ -16,6 +16,14 @@ public sealed class ShotNamer
     private readonly Dictionary<string, string> _byAbs = new(StringComparer.Ordinal);   // picture (full path) -> new path relative to the folder, '/'
     private readonly HashSet<string> _taken = new(StringComparer.OrdinalIgnoreCase);
     private int _step, _answers;
+    private readonly Dictionary<string, string> _final = new(StringComparer.Ordinal);   // picture (full path) before Apply -> where it is after
+
+    /// <summary>Where a picture is after <see cref="Apply"/> (its own path when it did not move).</summary>
+    public string Resolve(string file)
+    {
+        var abs = Path.GetFullPath(file);
+        return _final.TryGetValue(abs, out var to) ? to : file;
+    }
 
     public ShotNamer(RecordingSession session, int stepCount)
     {
@@ -47,7 +55,18 @@ public sealed class ShotNamer
         if (!abs.StartsWith(_dir + Path.DirectorySeparatorChar, StringComparison.Ordinal)) return _byAbs[abs] = shot.File;
         var file = Path.GetFileName(shot.File);
         // already named after its step (a second run): keep it, so links and names never move again
-        if (StepName.IsMatch(file)) { _taken.Add(file); return _byAbs[abs] = shot.File; }
+        if (StepName.IsMatch(file))
+        {
+            // a picture an earlier run put aside (screenshots/unused) that the script shows now comes back to screenshots/ under its own name
+            if (shot.File.Replace('\\', '/').Contains("/" + TestFolders.UnusedDir + "/", StringComparison.Ordinal))
+            {
+                var stem0 = Path.GetFileNameWithoutExtension(file); var ext0 = Path.GetExtension(file);
+                var back = file;
+                for (int i = 2; !_taken.Add(back) || (File.Exists(Path.Combine(_dir, TestFolders.ScreenshotsDir, back)) && !Same(Path.Combine(_dir, TestFolders.ScreenshotsDir, back), abs)); i++) back = $"{stem0}-{i}{ext0}";
+                return _byAbs[abs] = $"{TestFolders.ScreenshotsDir}/{back}";
+            }
+            _taken.Add(file); return _byAbs[abs] = shot.File;
+        }
         // the recorder's name says what the picture shows ("012-cmd-start.png"); prompt pictures take the answer's wording (pick-1, enter-2)
         var raw = RawName.Match(file);
         var kind = shot.What switch
@@ -153,9 +172,12 @@ public sealed class ShotNamer
             foreach (var (tmp, _, from) in temps) try { if (File.Exists(tmp)) File.Move(tmp, from); } catch (Exception) { }
             foreach (var (from, to) in aside) try { if (File.Exists(to) && !File.Exists(from)) File.Move(to, from); } catch (Exception) { }
             foreach (var (from, to) in moves) try { if (File.Exists(to) && !File.Exists(from)) File.Move(to, from); } catch (Exception) { }
+            _final.Clear();
             if (tmpJson != null) try { File.Delete(tmpJson); } catch (Exception) { }
             throw;
         }
+        foreach (var (from, to) in moves) _final[from] = to;
+        foreach (var (from, to) in aside) _final[from] = to;
         return true;
     }
 

@@ -26,6 +26,7 @@ public class SettingsHeaderTests : IDisposable
     public void Every_setting_is_in_the_header_except_the_listed_paths()
     {
         var names = typeof(RetraceSettings).GetProperties()
+            .Where(p => p.CanRead)   // a key that is only read, from an old file (testDocArrows, drawingClickArrows), is no setting any more
             .Select(p => p.GetCustomAttribute<JsonPropertyNameAttribute>()?.Name).Where(n => n != null).Select(n => n!).ToList();
         var snap = SettingsHeader.Snapshot(new RetraceSettings());
         Assert.Equal(names.Where(n => !SettingsHeader.LeftOut.Contains(n)).OrderBy(n => n), snap.Keys.OrderBy(n => n));

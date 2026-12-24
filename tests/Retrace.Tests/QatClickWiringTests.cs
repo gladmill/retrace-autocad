@@ -19,9 +19,22 @@ public class QatClickWiringTests
     public void All_own_buttons_disown_the_click_before_doing_their_work()
     {
         var h = Source("RibbonCommandHandler.cs");
-        Assert.Matches(new Regex(@"Recorder\.Instance\.DisownInput\(\);\s*RibbonInstaller\.MarkClicked\(\)"), Body(h, "class MarkQatHandler"));
+        Assert.Matches(new Regex(@"Recorder\.Instance\.DisownInput\(\);[^\n]*\s*RibbonInstaller\.MarkClicked\(\)"), Body(h, "class MarkQatHandler"));
         Assert.Matches(new Regex(@"Recorder\.Instance\.DisownInput\(\);[^\n]*\s*switch \(RecordClick\.Decide\("), Body(h, "class RecordQatHandler"));
-        Assert.Matches(new Regex(@"Recorder\.Instance\.DisownInput\(\);\s*RibbonInstaller\.ToggleFromButton\(\)"), Body(h, "class TabToggleHandler"));
+        Assert.Matches(new Regex(@"Recorder\.Instance\.DisownInput\(\);[^\n]*\s*RibbonInstaller\.ToggleFromButton\(\)"), Body(h, "class TabToggleHandler"));
+    }
+
+    /// <summary>A toolbar click leaves the keyboard with the button: the command typed next was lost and its Enter pressed the button again (a second checkpoint).</summary>
+    [Theory]
+    [InlineData("class MarkQatHandler", "MarkClicked()")]
+    [InlineData("class RecordQatHandler", "switch (RecordClick.Decide(")]
+    [InlineData("class TabToggleHandler", "ToggleFromButton()")]
+    public void All_own_buttons_give_the_keyboard_back_to_the_drawing(string handler, string work)
+    {
+        var s = Source("RibbonCommandHandler.cs");
+        int i = s.IndexOf(handler, StringComparison.Ordinal), end = s.IndexOf("catch", i, StringComparison.Ordinal);
+        var body = s[i..end];
+        Assert.True(body.IndexOf("QatFocus.ToDrawing();", StringComparison.Ordinal) > body.IndexOf(work, StringComparison.Ordinal) && body.Contains(work));
     }
 
     [Fact]
