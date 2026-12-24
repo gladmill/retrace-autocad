@@ -111,6 +111,20 @@ public sealed class Step
     /// changes made after the last click. Empty for a dialog the recorder saw no click in, and for every recording from before `dialog_click`.</summary>
     public List<DialogClick> Clicks = new();
     public List<Answer> Answers = new();
+    /// <summary>AutoCAD's own insert command: the blocks it placed. A test run (RETRACERUN, a suite) inserts them itself and shows none of the command's dialogs; null = not such a step, or the recording does not say enough
+    /// (<see cref="FileSteps"/>).</summary>
+    public List<InsertedBlock>? Inserts;
+    /// <summary>AutoCAD's own save command that asked for a name: a test run saves under this name in a folder of its own, without the dialog.</summary>
+    public SaveFile? Save;
+    /// <summary>dialog: the folder a file dialog showed when it was closed (`folder` of its `dialog_values`); null = no file dialog, or an older recording.</summary>
+    public string? Folder;
+    /// <summary>The step only led to an insert or a save a test run does itself (a file dialog, the Blocks palette): why it is not done; null = an ordinary step.</summary>
+    public string? CoveredBy;
+    /// <summary>The block was chosen in AutoCAD's Blocks palette, which no replay can click: a training document run inserts it itself too.</summary>
+    public bool FromBlocksPalette;
+    /// <summary>The objects the step made, by kind, in the order they were made (their handles in the recording); null = the recording does not say. A later step that selects one of them means "the 2nd one this step made":
+    /// its handle is another one in a replay (<see cref="MadeObjects"/>).</summary>
+    public List<MadeGroup>? Made;
 }
 
 /// <summary>The kinds of `dialog_click`.</summary>
@@ -631,6 +645,7 @@ public static class Plan
                         ds.ClosedWith = Str(e, "closedWith");
                         ds.ClosedT = t;
                         ds.ValuesSource = Str(e, "source");
+                        ds.Folder = Str(e, "folder");
                         ds.CloseTab = Str(e, "closeTab") is { Length: > 0 } closeTab ? closeTab : null;
                         if (e.TryGetProperty("unsupported", out var unsup)) ds.Unsupported = WpfPresses.PartsFromJson(unsup);
                         if (e.TryGetProperty("statics", out var texts) && DialogStatics.FromJson(texts) is { Count: > 0 } shown) ds.Texts = string.Join("\n", shown.Select(x => x.Text));
@@ -762,6 +777,9 @@ public static class Plan
         // a click whose LISP asked nothing of a person: the replay clicks the button and lets its LISP run (the chain click's way); with answers it types the macro and the answers (they come after the form)
         foreach (var lc in steps)
             if (lc is { LispClick: true, ChainClick: false } && lc.Answers.All(a => a.Input == false) && !lc.HadDialog && lc.Command == null) { lc.Answers.Clear(); lc.ChainClick = true; }   // answers flagged as nobody's: the LISP gave them itself
+        foreach (var d in modalByN.Values.Distinct()) FileDialogFolder.Prepare(d);   // nested ones too
+        FileSteps.Apply(steps, list);
+        MadeObjects.Apply(steps, list);
         return steps;
     }
 
@@ -844,7 +862,7 @@ public static class Plan
 
     /// <summary>One answer as the text to type, or null if it cannot be typed. Each returned line is followed by Enter.</summary>
     /// <param name="handleExists">optional check used only for the handle fallback: (handle, recorded dxf name) -> is it in the replay drawing</param>
-    public static List<string>? TypedLines(Answer a, Func<string, string?, bool>? handleExists = null, PickReplay? pick = null)
+    public static List<string>? TypedLines(Answer a, Func<string, string?, bool>? handleExists = null, PickReplay? pick = null, SelectionPlan? sel = null)
     {
         if (a.Status == "None") return new List<string> { "" };          // Enter
         if (a.Status == "Cancel") return new List<string> { "\u0003" };  // Esc/^C
@@ -866,6 +884,7 @@ public static class Plan
             case "string":
                 return new List<string> { v.GetString() ?? "" };
             case "entity" or "nestedEntity":
+                if (sel != null) return sel.EntityLines(a, v, pick);
                 if (Str(v, "handle") is { } h && (handleExists == null || handleExists(h, Str(v, "dxf"))))
                 {
                     // where the object was picked matters at a command line prompt (BREAK, TRIM, FILLET, nested picks): the recorded point, with the recorded view
@@ -877,11 +896,12 @@ public static class Plan
             case "selection":
                 // as it was made: the text typed for it (window corners, keywords). A mouse selection replays from its handles (checked against the
                 // drawing); its clicks only where handles cannot say what was selected (attributes of -ATTEDIT: the insert's handle repeated)
-                if (SelectionReplay.TypedLines(v) is { } typedLines) { pick?.OtherSelection(); return typedLines; }
+                if (SelectionReplay.TypedLines(v) is { } typedLines) { pick?.OtherSelection(); sel?.Expect(v); return typedLines; }
                 if (SelectionReplay.UseClicks(v))
                 {
                     pick?.ClicksNeedView(v);   // the clicks are typed as before; the view they were made in is shown first where it can be
                     pick?.OtherSelection();
+                    sel?.Expect(v);
                     return SelectionReplay.ClickLines(v);
                 }
                 if (pick != null)
@@ -891,8 +911,9 @@ public static class Plan
                     var oneClick = SelectionReplay.ClickLines(v);
                     var clickLines = oneClick == null ? null : pick.SingleClick(v, oneClick, out counted);
                     if (!counted) pick.OtherSelection();
-                    if (clickLines != null) return clickLines;
+                    if (clickLines != null) { sel?.Expect(v); return clickLines; }
                 }
+                if (sel != null) return sel.Lines(v, pick);
                 return SelectionReplay.HandleLines(v, handleExists);
         }
         return null;
@@ -999,7 +1020,7 @@ public static class Plan
     /// AutoCAD takes a space sent through SendStringToExecute as Enter, also at a prompt that takes text (checked with SETVAR CTAB and LAYOUT Set), so a
     /// string answer such as the layout name `A-101 Plan` would arrive as `A-101` and then `Plan`; and a LISP expression typed at such a prompt is
     /// taken as text. A step with such an answer is sent as one LISP form, `(command "_LAYOUT" "Set" "A-101 Plan")`, whose strings keep their spaces.</summary>
-    public static string? InputText(Step s, bool includeStart = true, Func<string, string?, bool>? handleExists = null, PickReplay? pick = null)
+    public static string? InputText(Step s, bool includeStart = true, Func<string, string?, bool>? handleExists = null, PickReplay? pick = null, SelectionPlan? sel = null)
     {
         if (Problem(s) != null) return null;
         if (pick != null) pick.Command = s.Command;
@@ -1012,7 +1033,7 @@ public static class Plan
         if (SetvarNameToType(s, effective) is { } sysvar) answerLines.Add((sysvar, false));
         foreach (var a in effective)
         {
-            var typed = TypedLines(a, handleExists, pick);
+            var typed = TypedLines(a, handleExists, pick, sel);
             if (typed == null) break; // stop at the first untypable answer; the rest is up to the tester
             // ^C cancels on its own; an Enter after it would repeat the command (seen replaying LINE ... Esc, R25.1)
             if (a.Status == "Cancel") { cancel = true; break; }
@@ -1036,14 +1057,14 @@ public static class Plan
     /// <summary>Input for a step whose command opens a dialog (recorded at <paramref name="dialogT"/>): First = the start plus the answers
     /// given before the dialog opened, After = the answers given after it (null if none). After is typed only once the dialog was
     /// confirmed; sent up front it would wait in AutoCAD's input queue and run as a command if the dialog is cancelled.</summary>
-    public static (string? First, string? After) InputAroundDialog(Step s, long dialogT, Func<string, string?, bool>? handleExists = null, PickReplay? pick = null)
+    public static (string? First, string? After) InputAroundDialog(Step s, long dialogT, Func<string, string?, bool>? handleExists = null, PickReplay? pick = null, SelectionPlan? sel = null)
     {
         Step With(IEnumerable<Answer> answers) => s.WithAnswers(answers);
         var after = With(s.Answers.Where(a => a.T >= dialogT));
         // the answers before the dialog are built first, with the same pick replay; whatever the dialog did may have changed the drawing, so every pick after it uses handles
-        var first = InputText(With(s.Answers.Where(a => a.T < dialogT)), handleExists: handleExists, pick: pick);
-        pick?.AfterPossibleEdit();
-        var rest = after.Answers.Count == 0 ? null : InputText(after, includeStart: false, handleExists: handleExists, pick: pick);
+        var first = InputText(With(s.Answers.Where(a => a.T < dialogT)), handleExists: handleExists, pick: pick, sel: sel);
+        pick?.AfterPossibleEdit(); sel?.AfterDialog();
+        var rest = after.Answers.Count == 0 ? null : InputText(after, includeStart: false, handleExists: handleExists, pick: pick, sel: sel);
         return (first, string.IsNullOrEmpty(rest) ? null : rest);
     }
 

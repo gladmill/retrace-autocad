@@ -139,7 +139,12 @@ static class SdiDocs
         {
             if (token.Cancelled || ViewRestorer.IsShutdown || !CommandRuns(doc)) return;
             if (IsModalOpen()) { Log.Info("SDI: a dialog is open: no cancel typed (it could not reach the command)"); return; }
-            try { SendByCom(doc, "\u0003\u0003"); } catch (Exception ex) { Log.Info($"SDI: the cancel through COM failed ({ex.Message})"); }
+            try { SendByCom(doc, "\u0003\u0003"); } catch (Exception ex)
+            {
+                // a prompt a LISP routine asks, or a window corner, takes no COM call ("Invalid input"): the plain way reaches it
+                Log.Info($"SDI: the cancel through COM failed ({ex.Message}): sent as typed text");
+                doc.SendStringToExecute("\u0003\u0003", false, false, false);
+            }
             waiting = true;
             var since = DateTime.UtcNow;
             var timer = new System.Windows.Threading.DispatcherTimer(System.Windows.Threading.DispatcherPriority.Background, _ui) { Interval = TimeSpan.FromMilliseconds(100) };

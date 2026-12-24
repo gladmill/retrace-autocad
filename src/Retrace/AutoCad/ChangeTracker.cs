@@ -9,7 +9,38 @@ namespace Retrace.AutoCad;
 sealed class ChangeTracker
 {
     /// <summary>What a step did to the current space: the counts, the boxes (with the shape of each curve) and which space it was (`space` of the end event: "paper" for a layout's paper space, else null = model space).</summary>
-    public sealed record StepObjects(List<Core.ObjectChange> Summary, List<ShotService.ObjectBox> Boxes, int Total, string? Space);
+    public sealed record StepObjects(List<Core.ObjectChange> Summary, List<ShotService.ObjectBox> Boxes, int Total, string? Space)
+    {
+        /// <summary>The objects the step made that are there, by kind, in the order they were made (`made` of the end event).</summary>
+        public List<Core.MadeGroup> Made { get; init; } = new();
+    }
+
+    /// <summary>The drawings that were inserted as blocks since <see cref="Begin"/> (their file names); read before <see cref="Begin"/> starts it over.</summary>
+    public IReadOnlyList<string> InsertedFiles => _files;
+    readonly List<string> _files = new();
+    readonly List<ObjectId> _refs = new();   // block references that were made: apart from the limits of the rest (the contents of a big drawing count there)
+
+    /// <summary>The block references made since <see cref="Begin"/> that are in the current space now, in the order they were made. Command or timer context; read before <see cref="Begin"/> starts it over.</summary>
+    public List<ObjectId> NewBlocks(Document doc)
+    {
+        var res = new List<ObjectId>();
+        if (_refs.Count == 0) return res;
+        DocumentLock? dl = string.IsNullOrEmpty(doc.CommandInProgress) ? doc.LockDocument() : null;
+        try
+        {
+            var (space, _) = CurrentSpace(doc.Database);
+            using var tr = doc.Database.TransactionManager.StartOpenCloseTransaction();
+            foreach (var id in _refs)
+                if (id.IsValid && !id.IsErased && tr.GetObject(id, OpenMode.ForRead) is BlockReference br && br.BlockId == space) res.Add(id);
+        }
+        finally { dl?.Dispose(); }
+        return res.OrderBy(x => x.Handle.Value).ToList();
+    }
+    void OnInsert(object? sender, BeginInsertEventArgs e)
+    {
+        try { if (_on && !Ignore() && Same(sender as Database, _db) && e.From?.Filename is { Length: > 0 } f && _files.Count < 100) _files.Add(f); }
+        catch (Exception) { }   // a handler never throws into AutoCAD
+    }
 
     /// <summary>The space the person works in: model space (also inside a floating viewport), or the paper space of the current layout (TILEMODE 0, CVPORT 1).</summary>
     static (ObjectId Id, string? Name) CurrentSpace(Database db)
@@ -42,7 +73,7 @@ sealed class ChangeTracker
             if (Same(held, db)) return;
             Unhook(doc);   // the drawing in this document was replaced (SDI): the old one is let go without being touched when it is gone
         }
-        db.ObjectAppended += OnAppended; db.ObjectModified += OnModified; db.ObjectErased += OnErased;
+        db.ObjectAppended += OnAppended; db.ObjectModified += OnModified; db.ObjectErased += OnErased; db.BeginInsert += OnInsert;
         _hooked[doc] = db;
     }
 
@@ -52,7 +83,7 @@ sealed class ChangeTracker
         if (!_hooked.Remove(doc, out var db)) return;
         try
         {
-            if (!db.IsDisposed) { db.ObjectAppended -= OnAppended; db.ObjectModified -= OnModified; db.ObjectErased -= OnErased; }
+            if (!db.IsDisposed) { db.ObjectAppended -= OnAppended; db.ObjectModified -= OnModified; db.ObjectErased -= OnErased; db.BeginInsert -= OnInsert; }
         }
         catch (Exception) { }
         try { if (Same(_db, db)) Stop(); } catch (Exception) { }
@@ -68,7 +99,7 @@ sealed class ChangeTracker
     /// <summary>An outermost command or LISP run starts in <paramref name="doc"/>: the events from now on are its.</summary>
     public void Begin(Document? doc)
     {
-        _set.Clear(); _ids.Clear(); _final = new();
+        _set.Clear(); _ids.Clear(); _final = new(); _files.Clear(); _refs.Clear();
         try { _db = doc?.Database; } catch (Exception) { _db = null; }
         _on = _db != null;
     }
@@ -94,7 +125,7 @@ sealed class ChangeTracker
             if (_ids.Count < Core.ChangeSet.MaxTracked) _ids.TryAdd(h, id);
             switch (what)
             {
-                case 0: _set.Appended(h); break;
+                case 0: _set.Appended(h); if (o is BlockReference && _refs.Count < 200000) _refs.Add(id); break;
                 case 1: _set.Modified(h); break;
                 default: _set.Erased(h, erased); break;
             }
@@ -132,6 +163,7 @@ sealed class ChangeTracker
             bool boxes = list.Count <= Core.ChangeSet.MaxBoxed;
             var rows = new List<(string What, string Type, string Layer)>();
             var res = new List<ShotService.ObjectBox>();
+            var made = new List<(string, long)>();
             string? spaceName = null;
             DocumentLock? dl = string.IsNullOrEmpty(doc.CommandInProgress) ? doc.LockDocument() : null;
             try
@@ -147,6 +179,7 @@ sealed class ChangeTracker
                         if (!_ids.TryGetValue(h, out var id) || id.IsNull) continue;
                         if (tr.GetObject(id, OpenMode.ForRead, true) is not Entity ent || ent.BlockId != ms) continue;
                         rows.Add((what, id.ObjectClass.DxfName, ent.Layer));
+                        if (what == "new") made.Add((id.ObjectClass.DxfName, h));
                         if (boxes && what != "erased" && ExtentsOf(ent) is { } x)
                         {
                             var (kind, chain) = CurveSampler.Of(ent, list.Count > 200 ? CurveSampler.Coarse : Core.ArcSamples.Full);
@@ -159,7 +192,7 @@ sealed class ChangeTracker
             finally { dl?.Dispose(); }
             Log.Info($"step objects: {list.Count} resolved, {rows.Count} are model space entities, {res.Count} boxes, read in {clock.ElapsedMilliseconds} ms");
             if (rows.Count == 0) return null;
-            return new StepObjects(Core.ChangeSet.Summarize(rows), res, rows.Count(r => r.What != "erased"), spaceName);
+            return new StepObjects(Core.ChangeSet.Summarize(rows), res, rows.Count(r => r.What != "erased"), spaceName) { Made = Core.MadeObjects.Group(made) };
         }
         catch (Exception ex) { Log.Error("step objects", ex); return null; }
         finally { _set.Clear(); _ids.Clear(); }

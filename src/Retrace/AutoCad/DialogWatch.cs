@@ -60,6 +60,8 @@ sealed partial class DialogWatch
         public DialogReader.Win32Scan? LastScan;
         /// <summary>The tab the dialog showed in the last read that found tab controls (<see cref="TabPath"/>); "" for a dialog without any. A dialog that is gone when it closes is last read before: this is the tab it was closed from.</summary>
         public string Showing = "";
+        /// <summary>The folder a file dialog showed at the last read; null for every other dialog.</summary>
+        public string? Folder;
         public bool Resolved => Hwnd != IntPtr.Zero;
         public long Window => (long)Hwnd;
         /// <summary>The dialog this one was opened from: the one under it when it opened right after a click on one of that dialog's buttons (<see cref="ClickTrail.MayOpenNested"/>), however it was found. Null: it is a dialog of its own.</summary>
@@ -106,7 +108,11 @@ sealed partial class DialogWatch
 
     /// <summary>ParentN: the <c>for</c> of the dialog this one was opened from (null: it was opened with no other tracked dialog open). Statics: the static texts of the last read
     /// that asked for them. ClosedBy: with <c>closedWith</c> "click", the button whose click closed the dialog. CloseTab: the tab showing when it closed (null: it has no tabs).</summary>
-    public sealed record Result(int ForN, string? Title, string Source, List<FieldChange> Changes, int Read, string? ClosedWith, int? ParentN = null, List<DialogStatic>? Statics = null, string? ClosedBy = null, string? CloseTab = null, List<string>? Truncated = null, List<Retrace.Core.WpfPresses.Unsupported>? Parts = null, List<DialogField>? State = null);
+    public sealed record Result(int ForN, string? Title, string Source, List<FieldChange> Changes, int Read, string? ClosedWith, int? ParentN = null, List<DialogStatic>? Statics = null, string? ClosedBy = null, string? CloseTab = null, List<string>? Truncated = null, List<Retrace.Core.WpfPresses.Unsupported>? Parts = null, List<DialogField>? State = null)
+    {
+        /// <summary>The folder a file dialog showed when it was closed (<see cref="FileDialogs.Folder"/>); null for every other dialog.</summary>
+        public string? Folder { get; init; }
+    }
 
     readonly DialogStack<Entry> _stack = new();
     readonly HashSet<IntPtr> _notNested = new();   // windows that opened over a dialog but could not be recorded: looked at once
@@ -734,6 +740,8 @@ sealed partial class DialogWatch
             NoteParts(e, scan.Unsupported, "win32");
             e.LastScan = scan;
             if (scan.Tabs.Count > 0) e.Showing = scan.Showing;
+            var folder = FileDialogs.Folder(e.Hwnd, out var isFileDialog);
+            if (isFileDialog) e.Folder = folder;   // null too: the person went on to a place that is no folder
             var fields = scan.Fields;
             if (fields.Count > 0)
             {
@@ -786,6 +794,6 @@ sealed partial class DialogWatch
         var (closedWith, by) = e.Trail.Final(e.ClosedWith, nowMs);
         var closeChanges = e.Tracker.Changes();
         return new Result(e.ForN, e.Title, e.Source, closeChanges, e.Tracker.ReadCount, closedWith, e.Parent?.ForN, e.Statics, by, e.Showing.Length > 0 ? e.Showing : null,
-            e.Truncated.Count > 0 ? e.Truncated.ToList() : null, e.WpfParts.Count > 0 ? e.WpfParts.Values.ToList() : null, e.Tracker.State(closeChanges));
+            e.Truncated.Count > 0 ? e.Truncated.ToList() : null, e.WpfParts.Count > 0 ? e.WpfParts.Values.ToList() : null, e.Tracker.State(closeChanges)) { Folder = e.Folder != null && Directory.Exists(e.Folder) ? e.Folder : null };
     }
 }

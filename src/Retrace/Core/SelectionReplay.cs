@@ -57,9 +57,9 @@ public static class SelectionReplay
         return result;
     }
 
-    /// <summary>true for a selection result whose typed text already ends with the Enter that closes the selection (an empty last line).</summary>
+    /// <summary>true for a selection result whose typed text or clicks already end with the Enter that closes the selection (an empty last line).</summary>
     static bool ClosesSelection(Answer a) =>
-        a is { Kind: "selection", Status: "OK", Value: { } v } && (TypedLines(v) ?? (UseClicks(v) ? ClickLines(v) : null)) is { Count: > 0 } lines && lines[^1].Length == 0;
+        a is { Kind: "selection", Status: "OK", Value: { } v } && (TypedLines(v) ?? ClickLines(v)) is { Count: > 0 } lines && lines[^1].Length == 0;
 
     /// <summary>The text the person typed for this selection (`typed` of the recorded value), as lines; null if the recording has none.</summary>
     public static List<string>? TypedLines(JsonElement value) =>

@@ -899,6 +899,25 @@ public sealed class Recorder
 
     static object? ObjectsField(ChangeTracker.StepObjects? ob) => ob == null ? null : Core.ShotMarksJson.ObjectsJson(ob.Summary);
     static object? SpaceField(ChangeTracker.StepObjects? ob) => ob?.Space;
+    static object? MadeField(ChangeTracker.StepObjects? ob) => Core.MadeObjects.ToJson(ob?.Made);
+
+    /// <summary>What AutoCAD's own insert command placed (`inserts`), so that a replay can place it without the command's dialogs; null for every other command. Command context.</summary>
+    object? InsertsField(Document? doc, string command)
+    {
+        if (doc == null || !Core.FileSteps.IsInsertCommand(command)) return null;
+        try { return BlockInserts.Read(doc, _changes.NewBlocks(doc), _changes.InsertedFiles).Select(b => b.ToJson()).ToArray() is { Length: > 0 } a ? a : null; }
+        catch (Exception ex) { Log.Error("inserts", ex); return null; }
+    }
+
+    /// <summary>The file a save command wrote (`saved`): a later step may use it. Null for every other command.</summary>
+    static string? SavedField(Document? doc, string command)
+    {
+        if (doc == null || !Core.FileSteps.IsSaveCommand(command)) return null;
+        try { return doc.Name is { } n && Path.IsPathRooted(n) ? n : null; } catch (Exception) { return null; }
+    }
+
+    /// <summary>The drawings an insert command loaded (`files`): the only trace of the file when the block was exploded as it was inserted.</summary>
+    object? FilesField(string command) => Core.FileSteps.IsInsertCommand(command) && _changes.InsertedFiles.Count > 0 ? _changes.InsertedFiles.ToArray() : null;
 
     /// <summary>The boxes of what the step made or changed go to the shot service: the end picture of event <paramref name="n"/> shows them (`r` marks).</summary>
     void NoteEndObjects(int n, ChangeTracker.StepObjects? ob)
@@ -919,8 +938,8 @@ public sealed class Recorder
         }
     }
 
-    void OnCmdEnded(object? s, CommandEventArgs e) => Log.Safe("CommandEnded", () => { if (!IsOurs(e.GlobalCommandName) && _ownNested > 0) { _ownNested--; return; } if (IsOurs(e.GlobalCommandName)) { _inOwnCmd = false; _ownNested = 0; TakePendingMark(); } else { _kinds.Clear(); _selPrompts.Clear(); _rz.End(s as Document); _rz.EndNow(s as Document, e.GlobalCommandName, null, () => CheckPendingViews(ViewControl.ViewKey())); var ob = EndObjects(s as Document, outermostCmd: true); var endN = Emit("cmd_end", DocName(s as Document), ("command", e.GlobalCommandName), ("objects", ObjectsField(ob)), ("space", SpaceField(ob))); NoteEndObjects(endN, ob); if (endN > 0 && _open.Keeping && _ctxCmdDepth > 0 && _ctxLispDepth == 0) _nestedEnds.Add(endN); if (_open.CommandEnd(e.GlobalCommandName, _ctxCmdDepth, _ctxLispDepth) is { } kept) { if (endN > 0) { var g = new OpenGroup { Before = kept.ToList(), EndedMs = _w?.ElapsedMs ?? 0, Starts = _cmdStarts }; _endBefore[endN] = g; foreach (var k in _nestedEnds) _endBefore[k] = g; } _nestedEnds.Clear(); } TakePendingMark(); } });
-    void OnCmdCancelled(object? s, CommandEventArgs e) => Log.Safe("CommandCancelled", () => { if (!IsOurs(e.GlobalCommandName) && _ownNested > 0) { _ownNested--; return; } if (IsOurs(e.GlobalCommandName)) { _inOwnCmd = false; _ownNested = 0; TakePendingMark(); } else { _kinds.Clear(); _selPrompts.Clear(); _rz.End(s as Document); _rz.EndNow(s as Document, e.GlobalCommandName, null, () => CheckPendingViews(ViewControl.ViewKey())); var obc = EndObjects(s as Document, outermostCmd: true); var cancelN = Emit("cmd_cancel", DocName(s as Document), ("command", e.GlobalCommandName), ("objects", ObjectsField(obc)), ("space", SpaceField(obc))); NoteEndObjects(cancelN, obc); _open.CommandAborted(e.GlobalCommandName, _ctxCmdDepth, _ctxLispDepth); if (!_open.Keeping) _nestedEnds.Clear(); TakePendingMark(); } });
+    void OnCmdEnded(object? s, CommandEventArgs e) => Log.Safe("CommandEnded", () => { if (!IsOurs(e.GlobalCommandName) && _ownNested > 0) { _ownNested--; return; } if (IsOurs(e.GlobalCommandName)) { _inOwnCmd = false; _ownNested = 0; TakePendingMark(); } else { _kinds.Clear(); _selPrompts.Clear(); _rz.End(s as Document); _rz.EndNow(s as Document, e.GlobalCommandName, null, () => CheckPendingViews(ViewControl.ViewKey())); var ob = EndObjects(s as Document, outermostCmd: true); var endN = Emit("cmd_end", DocName(s as Document), ("command", e.GlobalCommandName), ("objects", ObjectsField(ob)), ("space", SpaceField(ob)), ("made", MadeField(ob)), ("inserts", InsertsField(s as Document, e.GlobalCommandName)), ("files", FilesField(e.GlobalCommandName)), ("saved", SavedField(s as Document, e.GlobalCommandName))); NoteEndObjects(endN, ob); if (endN > 0 && _open.Keeping && _ctxCmdDepth > 0 && _ctxLispDepth == 0) _nestedEnds.Add(endN); if (_open.CommandEnd(e.GlobalCommandName, _ctxCmdDepth, _ctxLispDepth) is { } kept) { if (endN > 0) { var g = new OpenGroup { Before = kept.ToList(), EndedMs = _w?.ElapsedMs ?? 0, Starts = _cmdStarts }; _endBefore[endN] = g; foreach (var k in _nestedEnds) _endBefore[k] = g; } _nestedEnds.Clear(); } TakePendingMark(); } });
+    void OnCmdCancelled(object? s, CommandEventArgs e) => Log.Safe("CommandCancelled", () => { if (!IsOurs(e.GlobalCommandName) && _ownNested > 0) { _ownNested--; return; } if (IsOurs(e.GlobalCommandName)) { _inOwnCmd = false; _ownNested = 0; TakePendingMark(); } else { _kinds.Clear(); _selPrompts.Clear(); _rz.End(s as Document); _rz.EndNow(s as Document, e.GlobalCommandName, null, () => CheckPendingViews(ViewControl.ViewKey())); var obc = EndObjects(s as Document, outermostCmd: true); var cancelN = Emit("cmd_cancel", DocName(s as Document), ("command", e.GlobalCommandName), ("objects", ObjectsField(obc)), ("space", SpaceField(obc)), ("made", MadeField(obc))); NoteEndObjects(cancelN, obc); _open.CommandAborted(e.GlobalCommandName, _ctxCmdDepth, _ctxLispDepth); if (!_open.Keeping) _nestedEnds.Clear(); TakePendingMark(); } });
     void OnCmdFailed(object? s, CommandEventArgs e) => Log.Safe("CommandFailed", () => { if (!IsOurs(e.GlobalCommandName) && _ownNested > 0) { _ownNested--; return; } if (IsOurs(e.GlobalCommandName)) { _inOwnCmd = false; _ownNested = 0; TakePendingMark(); } else { _kinds.Clear(); _selPrompts.Clear(); _rz.End(s as Document); _rz.EndNow(s as Document, e.GlobalCommandName, null, () => CheckPendingViews(ViewControl.ViewKey())); EndObjects(s as Document, outermostCmd: true); Emit("cmd_fail", DocName(s as Document), ("command", e.GlobalCommandName)); _open.CommandAborted(e.GlobalCommandName, _ctxCmdDepth, _ctxLispDepth); if (!_open.Keeping) _nestedEnds.Clear(); TakePendingMark(); } });
 
     /// <summary>A command ended: a checkpoint asked for during it is taken now, once AutoCAD has finished ending it (MarkFromKey waits again if
@@ -943,7 +962,7 @@ public sealed class Recorder
         if (_ctxCmdDepth == 0 && _ctxLispDepth == 0 && !_inOwnCmd) _changes.Begin(s as Document);   // an outermost LISP run: the database events up to its lisp_end are its result (the commands inside do not restart it)
         Emit("lisp_start", _cmdDoc, ("firstLine", e.FirstLine), ("startup", _startup.IsStartupLisp(_w?.ElapsedMs ?? 0, _lastInputMs)), ("script", ScriptActive()));
     });
-    void OnLispEnded(object? s, EventArgs e) => Log.Safe("LispEnded", () => { _rz.End(s as Document); _rz.EndNow(s as Document, null, null, () => CheckPendingViews(ViewControl.ViewKey())); var obl = EndObjects(s as Document, outermostCmd: false); var endN = Emit("lisp_end", DocName(s as Document), ("objects", ObjectsField(obl)), ("space", SpaceField(obl))); NoteEndObjects(endN, obl); if (_open.LispEnd(_ctxCmdDepth, _ctxLispDepth) is { } kept && endN > 0) LispOpened(endN, kept.ToList()); if (endN > 0 && obl != null && !_endBefore.ContainsKey(endN)) _shots.Request(ShotRules.LispEnd(endN, _w?.ElapsedMs ?? 0)); });
+    void OnLispEnded(object? s, EventArgs e) => Log.Safe("LispEnded", () => { _rz.End(s as Document); _rz.EndNow(s as Document, null, null, () => CheckPendingViews(ViewControl.ViewKey())); var obl = EndObjects(s as Document, outermostCmd: false); var endN = Emit("lisp_end", DocName(s as Document), ("objects", ObjectsField(obl)), ("space", SpaceField(obl)), ("made", MadeField(obl))); NoteEndObjects(endN, obl); if (_open.LispEnd(_ctxCmdDepth, _ctxLispDepth) is { } kept && endN > 0) LispOpened(endN, kept.ToList()); if (endN > 0 && obl != null && !_endBefore.ContainsKey(endN)) _shots.Request(ShotRules.LispEnd(endN, _w?.ElapsedMs ?? 0)); });
     void OnLispCancelled(object? s, EventArgs e) => Log.Safe("LispCancelled", () => { _rz.End(s as Document); _rz.EndNow(s as Document, null, null, () => CheckPendingViews(ViewControl.ViewKey())); EndObjects(s as Document, outermostCmd: false); Emit("lisp_cancel", DocName(s as Document)); _open.LispAborted(_ctxCmdDepth, _ctxLispDepth); });
 
     /// <summary>"ribbon" if a ribbon click happened within 2 s and its macro contains the command name (or it has no macro
@@ -1110,7 +1129,7 @@ public sealed class Recorder
 
     void EmitDialogValuesEvent(DialogWatch.Result r) =>
         Emit("dialog_values", CurDoc(), ("for", r.ForN), ("title", r.Title), ("source", r.Source), ("parent", r.ParentN), ("fields", FieldsJson(r.Changes, r.State)), ("rebuilt", r.Changes.Any(c => c.Rebuilt) ? true : null), ("state", StateJson(r.State)), ("read", r.Read),
-            ("closedWith", r.ClosedWith), ("button", r.ClosedBy), ("closeTab", r.CloseTab), ("statics", DialogStatics.ToJson(r.Statics)), ("truncated", r.Truncated), ("unsupported", WpfPresses.PartsToJson(r.Parts)));
+            ("folder", r.Folder), ("closedWith", r.ClosedWith), ("button", r.ClosedBy), ("closeTab", r.CloseTab), ("statics", DialogStatics.ToJson(r.Statics)), ("truncated", r.Truncated), ("unsupported", WpfPresses.PartsToJson(r.Parts)));
 
     /// <summary>A dialog a button of another dialog opened (AutoCAD raised no <c>EnterModal</c> for it): its <c>modal_enter</c>, with the title it has, and its picture.
     /// Returns the event's number, which its <c>dialog_values</c> names as <c>for</c>.</summary>

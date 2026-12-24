@@ -12,6 +12,9 @@ public sealed class PromptWatch
 
     public void Prompting(string kind, string? message, DateTime now) { _kind = kind; _message = message; _promptingAt = now; }
 
+    /// <summary>When the newest prompt was asked.</summary>
+    public DateTime At => _promptingAt;
+
     /// <summary>The newest prompt, null when none was asked for after <paramref name="after"/> (the time the replay typed its last answer).</summary>
     public (string Kind, string? Message)? Last => _kind == null ? null : (_kind, _message);
 
