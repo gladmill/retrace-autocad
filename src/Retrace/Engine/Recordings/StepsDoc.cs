@@ -3,19 +3,35 @@ using System.Text;
 using Markdig;
 using Markdig.Syntax;
 using Markdig.Syntax.Inlines;
+using MdTable = Markdig.Extensions.Tables.Table;
+using MdRow = Markdig.Extensions.Tables.TableRow;
+using MdCell = Markdig.Extensions.Tables.TableCell;
 
 namespace Retrace.Engine.Recordings;
 
 /// <summary>One numbered step of a test script, as the Excel sheet shows it. <paramref name="Where"/>: the location line under the step's action ("Ribbon › Home tab › Draw panel"), "" when there is none.</summary>
-public sealed record StepRow(int Number, string Action, string Details, string Check, IReadOnlyList<string> Pictures, string Where = "");
+public sealed record StepRow(int Number, string Action, string Details, string Check, IReadOnlyList<string> Pictures, string Where = "", string Marker = "");
 
 /// <summary>One row of the Excel sheet: one thing the tester does. <paramref name="Label"/>: "3" for a step, "3.2" for its second sub-step (the Word document numbers the steps only). <paramref name="Details"/>: the
 /// change list of a dialog or palette, one line each. <paramref name="Expected"/>: what the tester should see (a check). <paramref name="Pictures"/>: every picture of the row in the order steps.md shows them;
 /// <paramref name="Filled"/>: the row is a dialog or palette filled in, so its last picture (the filled-in one) is the one the sheet shows.</summary>
-public sealed record SheetRow(string Label, string Action, string Where, string Details, string Expected, IReadOnlyList<string> Pictures, bool Filled)
+public sealed record SheetRow(string Label, string Action, string Where, string Details, string Expected, IReadOnlyList<string> Pictures, bool Filled, string Marker = "", IReadOnlyList<string>? DetailMarkers = null)
 {
     /// <summary>The picture the sheet embeds: one per row.</summary>
     public string? Picture => Pictures.Count == 0 ? null : Filled ? Pictures[^1] : Pictures[0];
+}
+
+/// <summary>The "## Overview" of a steps.md (a file written before 0.6.29 has none): what is needed, what the test makes, the marker legend and the stages with their steps.</summary>
+public sealed class OverviewDoc
+{
+    public List<string> Needs { get; } = [];
+    /// <summary>The "You get" table: Qty, Object, Layer, Step per row.</summary>
+    public List<string[]> Products { get; } = [];
+    /// <summary>Marker letter and what it means.</summary>
+    public List<(string Letter, string Text)> Markers { get; } = [];
+    public List<(string Title, List<string> Steps)> Stages { get; } = [];
+    public string Note { get; set; } = "";
+    public bool IsEmpty => Needs.Count == 0 && Products.Count == 0 && Markers.Count == 0 && Stages.Count == 0;
 }
 
 /// <summary>A parsed "steps.md": the Markdig tree plus the pieces the Excel export needs.</summary>
@@ -39,6 +55,11 @@ public sealed class StepsDoc
     /// <summary>The "End check:" line of the Result section ("Model space has 2 objects, 1 layer, 1 layout"), "" when there is none.</summary>
     public string EndCheck { get; private set; } = "";
     public List<StepRow> Steps { get; } = [];
+    /// <summary>The overview section; empty for an older file.</summary>
+    public OverviewDoc Overview { get; } = new();
+    readonly Dictionary<ParagraphBlock, string> _markers = new();
+    static readonly System.Text.RegularExpressions.Regex MarkerLineRx = Retrace.Engine.Util.Rx.Create(@"^\[([cipre])\]\s*(.*)$", System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+    static readonly System.Text.RegularExpressions.Regex MarkerRx = Retrace.Engine.Util.Rx.Create(@"^\[([cipre]\d*)\]$", System.Text.RegularExpressions.RegexOptions.CultureInvariant);
     /// <summary>The Excel rows: a step, then one row per sub-step of a command (each answer, each dialog filled in), see <see cref="SheetRow"/>.</summary>
     public List<SheetRow> Rows { get; } = [];
 
@@ -57,6 +78,7 @@ public sealed class StepsDoc
     {
         Dir = dir;
         Ast = Markdown.Parse(Prepare(markdown), Pipeline);
+        StripMarkers();
         Extract();
         // the end check is what the tester should see after the last row
         if (EndCheck.Length > 0 && Rows.Count > 0)
@@ -68,9 +90,29 @@ public sealed class StepsDoc
 
     public static StepsDoc Load(string stepsFile) => new(File.ReadAllText(stepsFile), Path.GetDirectoryName(Path.GetFullPath(stepsFile)) ?? "");
 
+    /// <summary>Takes the marker (`**[c1]** `) off the front of every paragraph that has one; the marker is kept apart (<see cref="MarkerOf"/>), the text reads as it did before markers.</summary>
+    void StripMarkers()
+    {
+        foreach (var p in Ast.Descendants<ParagraphBlock>().ToList())
+        {
+            if (p.Inline?.FirstChild is not EmphasisInline { DelimiterCount: 2 } em) continue;
+            var m = MarkerRx.Match(PlainText(em));
+            if (!m.Success) continue;
+            var next = em.NextSibling;
+            em.Remove();
+            if (next is LiteralInline lit) lit.Content = new Markdig.Helpers.StringSlice(lit.Content.ToString().TrimStart());
+            _markers[p] = m.Groups[1].Value;
+        }
+    }
+
+    /// <summary>The marker of a paragraph ("c1", "p2"), "" when it has none.</summary>
+    string MarkerOf(ParagraphBlock p) => _markers.TryGetValue(p, out var m) ? m : "";
+
     void Extract()
     {
-        bool inSteps = false;
+        bool inSteps = false, inOverview = false;
+        string overviewPart = "";
+        List<string>? stageSteps = null;
         foreach (var b in Ast)
         {
             if (b is HeadingBlock h)
@@ -78,8 +120,10 @@ public sealed class StepsDoc
                 var t = PlainText(h.Inline);
                 if (h.Level == 1 && Name.Length == 0) Name = t;
                 inSteps = h.Level == 2 && t.Equals("Steps", StringComparison.OrdinalIgnoreCase);
+                inOverview = h.Level == 2 && t.Equals("Overview", StringComparison.OrdinalIgnoreCase);
                 continue;
             }
+            if (inOverview) { ReadOverview(b, ref overviewPart, ref stageSteps); continue; }
             if (!inSteps)
             {
                 if (b is ParagraphBlock p)
@@ -102,8 +146,46 @@ public sealed class StepsDoc
         }
     }
 
+    /// <summary>One block of the overview: the bold labels "You need", "You get", "Markers", "Stages" switch the part; lists and the table fill it.</summary>
+    void ReadOverview(Block b, ref string part, ref List<string>? stageSteps)
+    {
+        if (b is ParagraphBlock p)
+        {
+            var t = PlainText(p.Inline);
+            if (t is "You need" or "You get" or "Markers" or "Stages" && p.Inline?.FirstChild is EmphasisInline) { part = t; return; }
+            if (part == "Markers" && t.Length > 0) Overview.Note = t;
+            return;
+        }
+        if (b is MdTable table && part == "You get")
+        {
+            foreach (var row in table.OfType<MdRow>().Where(r => !r.IsHeader))
+                Overview.Products.Add(row.OfType<MdCell>().Select(c => string.Join(" ", c.OfType<ParagraphBlock>().Select(x => PlainText(x.Inline)))).ToArray());
+            return;
+        }
+        if (b is not ListBlock list) return;
+        foreach (var item in list.OfType<ListItemBlock>())
+        {
+            var first = item.OfType<ParagraphBlock>().Select(x => PlainText(x.Inline)).FirstOrDefault() ?? "";
+            if (part == "You need") Overview.Needs.Add(first);
+            else if (part == "Markers")
+            {
+                var m = MarkerLineRx.Match(first);
+                if (m.Success) Overview.Markers.Add((m.Groups[1].Value, m.Groups[2].Value));
+            }
+            else if (part == "Stages")
+            {
+                var steps = new List<string>();
+                foreach (var sub in item.OfType<ListBlock>().SelectMany(l => l.OfType<ListItemBlock>()))
+                    steps.Add(sub.OfType<ParagraphBlock>().Select(x => PlainText(x.Inline)).FirstOrDefault() ?? "");
+                Overview.Stages.Add((first, steps));
+                stageSteps = steps;
+            }
+        }
+    }
+
     StepRow ReadStep(ListItemBlock item, int number)
     {
+        string marker = "";
         string action = "";
         var details = new List<string>();
         var pictures = new List<string>();
@@ -115,14 +197,14 @@ public sealed class StepsDoc
                 AddPictures(pictures, p.Inline);
                 var t = PlainText(p.Inline);
                 if (t.Length == 0 || (action.Length > 0 && IsPictureCaption(t))) continue;
-                if (action.Length == 0) action = t;
+                if (action.Length == 0) { action = t; marker = MarkerOf(p); }
                 else if (where.Length == 0 && details.Count == 0 && IsWhere(p)) where = t;
                 else details.Add(t);
             }
             else if (b is ListBlock l) CollectList(l, 0, details, pictures);
         }
         var check = action.StartsWith("Check:", StringComparison.OrdinalIgnoreCase) ? action["Check:".Length..].Trim() : "";
-        return new StepRow(number, action, string.Join("\n", details), check, pictures, where);
+        return new StepRow(number, action, string.Join("\n", details), check, pictures, where, marker);
     }
 
     /// <summary>True when the sub-items of this step are steps of their own (the sheet's 1.1, 1.2 rows): not a dialog or palette filled in, not a checkpoint.</summary>
@@ -145,7 +227,7 @@ public sealed class StepsDoc
     /// then one row per sub-item (each answer; a dialog it opened with its change list as Details). A checkpoint's text is the Expected of its row.</summary>
     void ReadRows(ListItemBlock item, int number)
     {
-        string action = "", where = "";
+        string action = "", where = "", marker = "";
         var own = new List<string>();
         var opens = new List<string>();   // "The Pick palette opens." under an end picture: what the tester should see
         var subs = new List<ListBlock>();
@@ -156,7 +238,7 @@ public sealed class StepsDoc
                 AddPictures(own, p.Inline);
                 var t = PlainText(p.Inline);
                 if (t.Length == 0 || (action.Length > 0 && IsPictureCaption(t))) continue;
-                if (action.Length == 0) action = t;
+                if (action.Length == 0) { action = t; marker = MarkerOf(p); }
                 else if (where.Length == 0 && IsWhere(p)) where = t;
                 else if (Emit.StepWording.IsOpensCaption(t)) opens.Add(t);
             }
@@ -167,25 +249,25 @@ public sealed class StepsDoc
         if (check)
         {
             // what the checkpoint's `near` text says goes to Details, so the tester sees it
-            var notes = new List<string>();
-            foreach (var bu in bullets) CollectBullet(bu, 0, notes, own);
-            Rows.Add(new SheetRow(number.ToString(), "Check the drawing", where, string.Join("\n", notes), action["Check:".Length..].Trim(), own, false));
+            var notes = new List<string>(); var noteMarks = new List<string>();
+            foreach (var bu in bullets) CollectBullet(bu, 0, notes, own, noteMarks);
+            Rows.Add(new SheetRow(number.ToString(), "Check the drawing", where, string.Join("\n", notes), action["Check:".Length..].Trim(), own, false, marker, noteMarks));
             return;
         }
         if (IsFillLine(action))
         {
-            var lines = new List<string>();
-            foreach (var bu in bullets) CollectBullet(bu, 0, lines, own);
-            Rows.Add(new SheetRow(number.ToString(), action, where, string.Join("\n", lines), "", own, true));
+            var lines = new List<string>(); var lineMarks = new List<string>();
+            foreach (var bu in bullets) CollectBullet(bu, 0, lines, own, lineMarks);
+            Rows.Add(new SheetRow(number.ToString(), action, where, string.Join("\n", lines), "", own, true, marker, lineMarks));
             return;
         }
-        Rows.Add(new SheetRow(number.ToString(), action, where, "", string.Join("\n", opens), own, false));
+        Rows.Add(new SheetRow(number.ToString(), action, where, "", string.Join("\n", opens), own, false, marker));
         int k = 0;
         foreach (var bu in bullets)
         {
             var pics = new List<string>();
-            string text = "";
-            var lines = new List<string>();
+            string text = "", subMarker = "";
+            var lines = new List<string>(); var subMarks = new List<string>();
             foreach (var b in bu)
             {
                 if (b is ParagraphBlock p)
@@ -193,17 +275,17 @@ public sealed class StepsDoc
                     AddPictures(pics, p.Inline);
                     var t = PlainText(p.Inline);
                     if (t.Length == 0 || IsPictureCaption(t)) continue;
-                    if (text.Length == 0) text = t; else lines.Add(t);
+                    if (text.Length == 0) { text = t; subMarker = MarkerOf(p); } else { lines.Add(t); subMarks.Add(MarkerOf(p)); }
                 }
-                else if (b is ListBlock l) foreach (var inner in l.OfType<ListItemBlock>()) CollectBullet(inner, 0, lines, pics);
+                else if (b is ListBlock l) foreach (var inner in l.OfType<ListItemBlock>()) CollectBullet(inner, 0, lines, pics, subMarks);
             }
             if (text.Length == 0) continue;
-            Rows.Add(new SheetRow($"{number}.{++k}", text, "", string.Join("\n", lines), "", pics, IsFillLine(text)));
+            Rows.Add(new SheetRow($"{number}.{++k}", text, "", string.Join("\n", lines), "", pics, IsFillLine(text), subMarker, subMarks));
         }
     }
 
     /// <summary>The text of a sub-item and of the ones under it, one line each (deeper ones indented), and its pictures.</summary>
-    void CollectBullet(ListItemBlock bu, int depth, List<string> lines, List<string> pictures)
+    void CollectBullet(ListItemBlock bu, int depth, List<string> lines, List<string> pictures, List<string>? marks = null)
     {
         foreach (var b in bu)
         {
@@ -213,8 +295,9 @@ public sealed class StepsDoc
                 var t = PlainText(p.Inline);
                 if (t.Length == 0 || IsPictureCaption(t)) continue;
                 lines.Add(new string(' ', depth * 2) + t);
+                marks?.Add(MarkerOf(p));
             }
-            else if (b is ListBlock l) foreach (var inner in l.OfType<ListItemBlock>()) CollectBullet(inner, depth + 1, lines, pictures);
+            else if (b is ListBlock l) foreach (var inner in l.OfType<ListItemBlock>()) CollectBullet(inner, depth + 1, lines, pictures, marks);
         }
     }
 

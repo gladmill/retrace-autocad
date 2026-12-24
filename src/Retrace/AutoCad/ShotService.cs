@@ -25,27 +25,52 @@ sealed class ShotService
         public int SrcHeight => SrcH > 0 ? SrcH : Height;
     }
 
-    // ---- click arrows in step pictures (setting showClickArrows) ------------------------------------------------------------
+    // ---- what a picture shows, kept as data (docs/guide-spec.md): the PNG is always saved clean, the marks go on its `shot` event ----------------
     readonly Dictionary<int, (int X, int Y)> _clicks = new();
     readonly Dictionary<int, Core.PxRect> _rects = new();
     readonly HashSet<int> _suppressed = new();
-    readonly HashSet<int> _boxOnly = new();   // pictures whose rectangle is a "look here" box: no arrow (a palette that opened)
     readonly System.Collections.Concurrent.ConcurrentDictionary<int, string> _openedState = new();
     readonly System.Collections.Concurrent.ConcurrentDictionary<int, string> _opened = new();   // event n -> name of the palette its end picture shows opening (written on the shot event)
+    readonly System.Collections.Concurrent.ConcurrentDictionary<int, Core.ShotInfo> _info = new();   // event n -> what its picture shows (written on the shot event)
     readonly PictureFallback _fallback = new();
     readonly Dictionary<int, Picture> _held = new();
-    bool _arrows;
 
-    /// <summary>Step pictures get a green rectangle and arrow where the click was (setting <c>testDocArrows</c>): drawn into the saved image, never captured from the live overlay.</summary>
-    public bool Arrows { get => _arrows; set { _arrows = value; _clicks.Clear(); _rects.Clear(); _boxOnly.Clear(); } }
+    /// <summary>Kept so the property still compiles for callers that set it: marks are always recorded now, whatever the settings say.</summary>
+    public bool Arrows { get; set; }
 
-    // ---- green arrows at the clicks in the drawing (setting drawingClickArrows) --------------------------------------------------
+    // ---- the clicks in the drawing, the objects they picked, the objects a step made ---------------------------------------------
     readonly List<Core.DrawingPick> _picks = new();                                        // picks noted by the recorder that no picture has shown yet (UI thread)
-    readonly Dictionary<int, (string? Key, List<(int X, int Y)> Tips)> _pickShown = new();   // event n -> the spots its picture showed, for a retake of that picture
-    bool _pickArrows;
+    readonly Dictionary<int, (string? Key, List<(int X, int Y, int N)> Tips)> _pickShown = new();   // event n -> the spots its picture showed, for a retake of that picture
 
-    /// <summary>The pictures that show the drawing after a mouse click in it get a green arrow ending on the picked spot (setting <c>drawingClickArrows</c>), drawn into the saved image. Independent of <see cref="Arrows"/>.</summary>
-    public bool PickArrows { get => _pickArrows; set { _pickArrows = value; _picks.Clear(); _pickShown.Clear(); } }
+    /// <summary>One object an `e` or `r` mark is for: its handle and its extents in the WCS, read by the recorder when the object was picked or after the step ended (never in a database event handler).</summary>
+    public sealed record ObjectBox(long Id, double[] Min, double[] Max, string? What = null, IReadOnlyList<double[]>? Chain = null, bool Ink = false) { public string Handle => Id.ToString("X", System.Globalization.CultureInfo.InvariantCulture); }
+    readonly Dictionary<int, (List<ObjectBox> Items, int Total)> _ents = new();     // prompt event n -> the objects that answer picked
+    readonly Dictionary<int, (List<ObjectBox> Items, int Total)> _results = new();  // end event n -> the objects the step made or changed
+    readonly Dictionary<int, long> _objectsNoted = new();                           // event n -> Environment.TickCount64 when its objects were noted: a picture request lives 1.5 s, so they are kept 3 s
+    readonly Dictionary<int, List<(string Key, Core.PxRect Rect)>> _fields = new();
+    readonly Dictionary<int, Core.PxRect> _openedBox = new();   // end event n -> the palette that opened during the step: an `r` mark "opened" on its end picture
+    readonly Dictionary<int, (string Name, Core.PxRect Rect)> _extra = new();   // click event n -> the palette that appeared late and was clicked first: the same mark on that click's picture   // dialog event n -> the changed fields' rectangles on the screen
+
+    /// <summary>The objects the answer of prompt event <paramref name="n"/> selected, as boxes in the WCS; <paramref name="total"/> is how many there are (more than the list holds when it was cut).</summary>
+    public void NoteEntities(int n, List<ObjectBox> items, int total) { if (_enabled && n > 0 && items.Count > 0) { _ents[n] = (items, total); _objectsNoted[n] = Environment.TickCount64; } }
+
+    /// <summary>The objects the step that ended with event <paramref name="n"/> made or changed, as boxes in the WCS.</summary>
+    public void NoteResults(int n, List<ObjectBox> items, int total) { if (_enabled && n > 0 && items.Count > 0) { _results[n] = (items, total); _objectsNoted[n] = Environment.TickCount64; } }
+
+    /// <summary>The rectangles (screen, logical pixels) of the fields the dialog of event <paramref name="n"/> changed, read while the dialog is alive: the "after" picture gets an `i` mark for each.</summary>
+    public void NoteFields(int n, List<(string Key, Core.PxRect Rect)> fields) { if (_enabled && n > 0 && fields.Count > 0) _fields[n] = fields; }
+
+    /// <summary>The state of the object (handle value) in the step so far: 0 untouched, 1 changed (its extents read earlier are then not where it is), 2 erased (it is where it was, but gone from a picture taken now).</summary>
+    public Func<long, int>? ObjectTouched { get; set; }
+
+    /// <summary>The drawing view's rectangle on the screen (logical pixels), asked when a picture of AutoCAD's window is taken (UI thread). Null when it is not known for certain.</summary>
+    public Func<Core.PxRect?>? DrawingAreaNow { get; set; }
+
+    /// <summary>The part of the viewport that counts as the drawing area (the floating command line cut off): the `area` of the picture and where object boxes may lie. The view itself maps onto the whole viewport.</summary>
+    public Func<Core.PxRect, Core.PxRect>? DrawingAreaCut { get; set; }
+
+    /// <summary>Kept so the property still compiles: the picks of a click in the drawing are always recorded now.</summary>
+    public bool PickArrows { get; set; }
 
     /// <summary>The view key now (the system variables that describe the view), asked when a picture with picks is taken (UI thread, timer or idle context). Null when unreadable.</summary>
     public Func<string?>? NowViewKey { get; set; }
@@ -54,30 +79,35 @@ sealed class ShotService
     public Func<Core.ViewSpec?>? NowView { get; set; }
 
     /// <summary>A mouse click in the drawing answered the prompt of event <paramref name="pick"/>.N: the pictures taken for that event or a later one show an arrow on it (data only, no AutoCAD call).</summary>
-    public void NotePick(Core.DrawingPick pick) { if (_pickArrows && _enabled && pick.N > 0) _picks.Add(pick); }
+    public void NotePick(Core.DrawingPick pick) { if (_enabled && pick.N > 0) _picks.Add(pick); }
 
     /// <summary>A command started with event <paramref name="n"/>: a pick that no picture showed belongs to the command before it, whose pictures are over. Dropped.</summary>
-    public void DropPicksBefore(int n) { if (_picks.Count > 0) Core.DrawingPicks.DropBefore(_picks, n); }
-
-    /// <summary>The spots (screen points, in the order picked) the picture of event <paramref name="n"/> / <paramref name="kind"/> of the screen rectangle <paramref name="src"/> shows an arrow for; a pick that cannot be
-    /// placed on it gets one log line and no arrow. Takes the picks it shows out of the list. Null when there are none.</summary>
-    List<(int X, int Y)>? PickSpotsFor(int n, string kind, Core.PxRect src, bool retake)
+    public void DropPicksBefore(int n)
     {
-        if (!_pickArrows) return null;
+        if (_picks.Count > 0) Core.DrawingPicks.DropBefore(_picks, n);
+        // the objects of an earlier event whose picture may still be queued (the person repeats a command quickly) stay until the picture is taken or the request is too old to be taken
+        long now = Environment.TickCount64;
+        foreach (var k in _objectsNoted.Where(x => x.Key < n && now - x.Value > 3000).Select(x => x.Key).ToList()) { _ents.Remove(k); _results.Remove(k); _objectsNoted.Remove(k); }
+    }
+
+    /// <summary>The spots (screen points, in the order picked, with the event they answered) the picture of event <paramref name="n"/> / <paramref name="kind"/> of the screen rectangle <paramref name="src"/> shows a `p` mark for; a pick that cannot
+    /// be placed on it gets one log line and no mark. Takes the picks it shows out of the list. Null when there are none.</summary>
+    List<(int X, int Y, int N)>? PickSpotsFor(int n, string kind, Core.PxRect src, bool retake)
+    {
         string? key = null;
         try { key = NowViewKey?.Invoke(); } catch (Exception ex) { Log.Error("pick view key", ex); }
         if (retake) return _pickShown.TryGetValue(n, out var c) ? Core.DrawingPicks.RetakeSpots(c.Key, c.Tips, key) : null;   // the same picture again: the same arrows, only while the view is still the one they were placed in
         var shown = Core.DrawingPicks.Shown(_picks, n, kind);
         if (shown.Count == 0) return null;
         foreach (var p in shown) _picks.Remove(p);
-        var tips = new List<(int X, int Y)>();
+        var tips = new List<(int X, int Y, int N)>();
         foreach (var p in shown)
         {
             try
             {
                 var v = Core.DrawingPicks.Decide(p, src, key, () => { try { return NowView?.Invoke(); } catch (Exception ex) { Log.Error("pick view", ex); return null; } }, p.Window == IntPtr.Zero ? null : ClientRect(p.Window));
-                if (v.X is { } x && v.Y is { } y) tips.Add((x, y));
-                else Log.Info($"shot {n}: green arrow for the click of event {p.N} left out: {v.Why}");
+                if (v.X is { } x && v.Y is { } y) tips.Add((x, y, p.N));
+                else Log.Info($"shot {n}: mark for the click of event {p.N} left out: {v.Why}");
             }
             catch (Exception ex) { Log.Error($"shot {n} pick {p.N}", ex); }
         }
@@ -113,8 +143,6 @@ sealed class ShotService
     /// (<see cref="ReleaseShot"/>) until the watch ends, so a retake replaces the picture before anything is announced and the recording holds one `shot` event for it.</summary>
     public Func<int, bool>? LateWatching { get; set; }
 
-    /// <summary>Asked when a picture is written for a palette click that carries an extra box (<see cref="NoteExtraBox"/>): is that palette still on screen at that rectangle? False: no extra box.</summary>
-    public Func<string, Core.PxRect, bool>? ExtraRecheck { get; set; }
 
     readonly Core.EndShotGate _gate = new();                // which end pictures' `shot` events wait for the watch, and when each is written (Core, tested)
     readonly Dictionary<int, string> _heldKind = new();     // their picture kinds (file name part); UI thread only
@@ -123,7 +151,7 @@ sealed class ShotService
     /// <summary>The late-palette watch of end picture <paramref name="n"/> is over: its `shot` event is written once the pictures being written have finished (with `opened` only when the retaken picture was written).</summary>
     public void ReleaseShot(int n)
     {
-        _heldKind.Remove(n); _endWrite.Remove(n);
+        _heldKind.Remove(n); _endWrite.Remove(n); _results.Remove(n); _ents.Remove(n); _objectsNoted.Remove(n);
         Settle(_gate.Release(n));
     }
 
@@ -151,27 +179,23 @@ sealed class ShotService
         if (opened.State.Length > 0 && OpenedRecheck != null && !OpenedRecheck(opened.Name, opened.State)) return false;
         Repaint(palettePage);
         _opened[n] = opened.Name; if (opened.State.Length > 0) _openedState[n] = opened.State; else _openedState.TryRemove(n, out _);
-        NoteBoxOnly(n, opened.Rect);
+        _openedBox[n] = opened.Rect;
         _retakeStarted = false;
         Grab(n, kind, _main, "window", announce: false, retake: true);
-        if (!_retakeStarted) { _opened.TryRemove(n, out _); _openedState.TryRemove(n, out _); _rects.Remove(n); _boxOnly.Remove(n); }
+        if (!_retakeStarted) { _opened.TryRemove(n, out _); _openedState.TryRemove(n, out _); _openedBox.Remove(n); }
         return _retakeStarted;
     }
     bool _retakeStarted;   // UI thread: the last Grab with retake began a write
 
-    /// <summary>A green box with no arrow around the palette <paramref name="name"/> (<paramref name="r"/>) on the picture of event <paramref name="n"/> too, in addition to that picture's own marks: the click that is the first input after
-    /// a palette appeared late. Drawn only when the palette is still there and the rectangle is inside the picture.</summary>
-    public void NoteExtraBox(int n, string name, Core.PxRect r) { if (_arrows && n > 0 && r.Width > 0 && r.Height > 0) _extra[n] = (name, r); }
-    readonly Dictionary<int, (string Name, Core.PxRect Rect)> _extra = new();
+    /// <summary>What picture <paramref name="n"/> shows as data (the `size`, `area`, `view` and `marks` of its `shot` event), or null. Callable from the pool thread.</summary>
+    public Core.ShotInfo? InfoFor(int n) => _info.TryGetValue(n, out var i) ? i : null;
 
-    AnnotationBox? ExtraFor(int n, Core.PxRect src, int w, int h)
-    {
-        if (!_extra.Remove(n, out var e)) return null;
-        if (!Core.MarkGuard.RectInside(src, e.Rect)) { Log.Info($"shot {n}: palette box left out: the {e.Name} palette {e.Rect} is not inside the picture {src}"); return null; }
-        if ((long)e.Rect.Width * e.Rect.Height * 10 >= (long)src.Width * src.Height * 6) { Log.Info($"shot {n}: palette box left out: the picture is a close-up of the {e.Name} palette (the box would be about the whole picture)"); return null; }
-        if (ExtraRecheck != null && !ExtraRecheck(e.Name, e.Rect)) { Log.Info($"shot {n}: palette box left out: the {e.Name} palette is not on screen at {e.Rect} now"); return null; }
-        return Annotate.ToPicture(e.Rect.Left, e.Rect.Top, e.Rect.Right, e.Rect.Bottom, src.Left, src.Top, src.Width, src.Height, w, h, 0);
-    }
+    /// <summary>The palette <paramref name="name"/> (<paramref name="r"/>) appeared after its command ended and this click (event <paramref name="n"/>) is the first input in it: its picture gets the `r` mark "opened" too, when the palette is still
+    /// there at that place (<see cref="ExtraRecheck"/>), lies inside the picture and is not about the whole of it.</summary>
+    public void NoteExtraBox(int n, string name, Core.PxRect r) { if (_enabled && n > 0 && r.Width > 0 && r.Height > 0) _extra[n] = (name, r); }
+
+    /// <summary>Asked when a picture is written for a palette click that carries an extra box (<see cref="NoteExtraBox"/>): is that palette still on screen at that rectangle? False: no mark.</summary>
+    public Func<string, Core.PxRect, bool>? ExtraRecheck { get; set; }
 
     /// <summary>The name of the palette picture <paramref name="n"/> shows opening (the `opened` field of its `shot` event), or null. Callable from the pool thread.</summary>
     public string? OpenedName(int n) => _opened.TryGetValue(n, out var name) ? name : null;
@@ -179,16 +203,9 @@ sealed class ShotService
     /// <summary>How that palette shows: "" = open, "rolled" = Auto-hide rolled up to its title strip, "anchored" = Auto-hide anchored to an edge of AutoCAD's window (the `opened.state` of the `shot` event).</summary>
     public string OpenedState(int n) => _openedState.TryGetValue(n, out var st) ? st : "";
 
-    /// <summary>A green box with no arrow around <paramref name="r"/> for event <paramref name="n"/>'s picture ("look here", not "click here"), only while marks are on.</summary>
-    void NoteBoxOnly(int n, Core.PxRect r)
-    {
-        if (!_arrows || n <= 0 || r.Width <= 0 || r.Height <= 0) return;
-        _rects[n] = r; _clicks.Remove(n); _boxOnly.Add(n);
-    }
-
-    /// <summary>The screen rectangle of what the person clicked for event <paramref name="n"/> (an item's row, a button, the ribbon button): its picture gets a green frame around it and an arrow ending on it.
-    /// Not noted when the rectangle is empty; a picture the rectangle is not in gets neither (never a guessed spot).</summary>
-    public void NoteTarget(int n, int left, int top, int right, int bottom) { if (_arrows && n > 0 && right > left && bottom > top) _rects[n] = new Core.PxRect(left, top, right, bottom); }
+    /// <summary>The screen rectangle of what the person clicked for event <paramref name="n"/> (an item's row, a button, the ribbon button): its picture gets a `c` mark with it.
+    /// Not noted when the rectangle is empty; a picture the rectangle is not in gets no mark (never a guessed spot).</summary>
+    public void NoteTarget(int n, int left, int top, int right, int bottom) { if (_enabled && n > 0 && right > left && bottom > top) _rects[n] = new Core.PxRect(left, top, right, bottom); }
 
     /// <summary>Classic: palette step <paramref name="n"/> gets its window picture from the scheduler (request due at <paramref name="requestDueMs"/>); <paramref name="held"/>, the palette's close-up from the press, is written
     /// instead only when that picture does not come (the request was dropped, or the window is minimized): a step always ends with one picture.</summary>
@@ -233,28 +250,102 @@ sealed class ShotService
         catch (Exception ex) { Log.Error("window rect", ex); return null; }
     }
 
-    /// <summary>The frame and the arrow for event <paramref name="n"/>'s picture of the screen rectangle <paramref name="src"/> saved at <paramref name="w"/> x <paramref name="h"/>: around its noted rectangle, else
-    /// the arrow at its noted point.</summary>
-    (AnnotationBox? Box, Func<byte[], ArrowLine?>? Arrow) MarksFor(int n, Core.PxRect src, int w, int h)
+    /// <summary>What the picture of event <paramref name="n"/> shows, as data (the `shot` event's `size`, `area`, `view`, `marks`): <paramref name="src"/> is the screen rectangle (logical pixels) the picture shows, saved at
+    /// <paramref name="w"/> x <paramref name="h"/>. <paramref name="whole"/>: AutoCAD's whole window, the only picture that has an `area`, a `view` and marks that need the view (`e`, `r`); <paramref name="spots"/>: the clicks in the
+    /// drawing it shows. UI thread, right after the capture (the view read now is the one in the picture). A mark that cannot be placed for certain is left out with one log line; never a guess.</summary>
+    Core.ShotInfo BuildInfo(int n, string kind, Core.PxRect src, int w, int h, bool whole, List<(int X, int Y, int N)>? spots)
     {
-        if (!_arrows) return (null, null);
-        _clicks.TryGetValue(n, out var click);
-        bool haveClick = _clicks.ContainsKey(n);
-        var plan = Core.PictureMarks.Choose(_boxOnly.Contains(n), _rects.ContainsKey(n), haveClick);   // the one rule of what a picture gets (Core, tested)
-        if (plan == Core.PictureMark.None) return (null, null);
-        if (_rects.TryGetValue(n, out var r))
+        var marks = new List<Core.ShotMark>();
+        try
         {
-            // never a mark that is not inside the picture and on the click (a rectangle read in another coordinate space, a stale one)
-            if (!Core.MarkGuard.Accept(src, r, haveClick ? click : null, reach: Core.MarkGuard.RowReach)) { Log.Info($"shot {n}: green box and arrow left out: the clicked rectangle {r} is not inside the picture {src} (or not on the click point)"); return (null, null); }
-            var box = Annotate.ToPicture(r.Left, r.Top, r.Right, r.Bottom, src.Left, src.Top, src.Width, src.Height, w, h, 0);
-            if (box == null) { Log.Info($"shot {n}: green box and arrow left out: the rectangle {r} does not map into the picture {src}"); return (null, null); }
-            var pb = new Core.PxRect(box.Value.Left, box.Value.Top, box.Value.Left + box.Value.Width, box.Value.Top + box.Value.Height);
-            if (plan == Core.PictureMark.Box) return (box, null);   // a palette that opened: the box alone says "look here"
-            return (box, px => ClickArrow.ForBoxQuiet(pb, src, w, h, px));   // ends at the rectangle's corner, from the side of the picture that is least busy there
+            // c: the clicked rectangle or point
+            bool haveRect = _rects.TryGetValue(n, out var rect), haveClick = _clicks.TryGetValue(n, out var click);
+            if (haveRect || haveClick)
+            {
+                var m = Core.MarkPlacement.ClickMark(src, w, h, haveRect ? rect : null, haveClick ? click : null, out var why);
+                if (m != null) marks.Add(m);
+                else if (why != null) Log.Info($"shot {n}: click mark left out: {why}");
+            }
+            // i: the fields a dialog's values step changed
+            if (_fields.TryGetValue(n, out var fields))
+                foreach (var (key, r) in fields)
+                {
+                    if (Core.MarkGuard.Visible(src, r) is { } vis && Core.MarkPlacement.ToPicture(src, w, h, vis) is { } box) marks.Add(new Core.ShotMark(Core.Markers.Input, Box: box, For: n, Key: key));
+                    else Log.Info($"shot {n}: mark for the field {key} left out: its rectangle {r} is not inside the picture {src}");
+                }
+            // r "opened": a palette that opened during the step (its end picture), or appeared late and was clicked first (that click's picture)
+            if (_openedBox.TryGetValue(n, out var ob))
+            {
+                if (Core.MarkPlacement.OpenedMark(src, w, h, ob) is { } om) marks.Add(om);
+                else Log.Info($"shot {n}: palette box left out: the palette {ob} is not inside the picture {src}");
+            }
+            if (_extra.TryGetValue(n, out var xb))
+            {
+                if (!Core.MarkPlacement.ExtraBoxFits(src, xb.Rect)) Log.Info($"shot {n}: palette box left out: the {xb.Name} palette {xb.Rect} is not inside the picture {src}, or the picture is a close-up of it");
+                else if (ExtraRecheck != null && !ExtraRecheck(xb.Name, xb.Rect)) Log.Info($"shot {n}: palette box left out: the {xb.Name} palette is not on screen at {xb.Rect} now");
+                else if (Core.MarkPlacement.OpenedMark(src, w, h, xb.Rect) is { } xm) marks.Add(xm);
+            }
+            // p: the clicks in the drawing
+            if (spots != null)
+                foreach (var (x, y, pn) in spots)
+                    if (Core.MarkPlacement.PointToPicture(src, w, h, x, y) is { } at) marks.Add(new Core.ShotMark(Core.Markers.Point, At: at, For: pn));
+            Core.PxRect? area = null; string? viewText = null;
+            if (whole)
+            {
+                Core.ViewSpec? view = null; Core.PxRect? areaRect = null;
+                try { view = NowView?.Invoke(); } catch (Exception ex) { Log.Error("shot view", ex); }
+                try { areaRect = DrawingAreaNow?.Invoke(); } catch (Exception ex) { Log.Error("shot area", ex); }
+                Core.PxRect? cutRect = areaRect is { } fr ? (DrawingAreaCut?.Invoke(fr) ?? fr) : null;
+                if (cutRect is { } ar && Core.MarkGuard.Visible(src, ar) is { } av)
+                {
+                    area = Core.MarkPlacement.ToPicture(src, w, h, av);
+                    viewText = Core.ViewKeys.Of(view);
+                }
+                bool wantE = kind == "prompt" && _ents.ContainsKey(n), wantR = _results.ContainsKey(n);
+                bool usedUp = !_gate.Holds(n);   // a held end picture may be taken again (a palette that came late): its objects stay until it is released
+                if ((wantE || wantR) && (view == null || view.Space is not ("model" or "paper") || areaRect == null))
+                    Log.Info($"shot {n}: marks for objects left out: {(view == null ? "the view cannot be read" : view.Space is not ("model" or "paper") ? "the picture shows a floating viewport of a layout" : "the drawing window's rectangle is not known")}");
+                else if (view != null && areaRect is { } ra)
+                {
+                    if (wantE) marks.AddRange(ObjectMarks(n, Core.Markers.Entity, _ents[n], view, ra, cutRect ?? ra, src, w, h, forN: n, skipTouched: true));
+                    if (wantR) marks.AddRange(ObjectMarks(n, Core.Markers.Result, _results[n], view, ra, cutRect ?? ra, src, w, h, forN: null, skipTouched: false));
+                }
+                if (usedUp) { if (wantE) _ents.Remove(n); if (wantR) _results.Remove(n); }
+            }
+            return new Core.ShotInfo(w, h, marks, area, viewText);
         }
-        if (haveClick && !Core.MarkGuard.Accept(src, null, click)) { Log.Info($"shot {n}: green arrow left out: the click point {click} is outside the picture {src}"); return (null, null); }
-        var point = ArrowFor(n, src, w, h);
-        return (null, point == null ? null : _ => point);
+        catch (Exception ex) { Log.Error($"shot {n} marks", ex); return new Core.ShotInfo(w, h, marks.Where(m => m.Kind is Core.Markers.Click or Core.Markers.Input).ToList()); }
+    }
+
+    /// <summary>The curve as picture pixels (<see cref="Core.CurvePath"/>): each world point through the view of the picture; null (box only) when it cannot be placed or the picture's point budget is used up.</summary>
+    static List<(int X, int Y)>? PathOf(IReadOnlyList<double[]> chain, Core.ViewSpec view, Core.PxRect area, Core.PxRect src, int w, int h, ref int budget)
+    {
+        if (src.Width <= 0 || src.Height <= 0) return null;
+        double kx = (double)w / src.Width, ky = (double)h / src.Height;
+        var pts = new List<(double X, double Y)>(chain.Count);
+        foreach (var p in chain)
+        {
+            if (Core.MarkPlacement.ScreenPoint(view, area, p) is not { } sp) return null;
+            pts.Add(((sp.X - src.Left) * kx, (sp.Y - src.Top) * ky));
+        }
+        return Core.CurvePath.ToPath(pts, w, h, ref budget);
+    }
+
+    List<Core.ShotMark> ObjectMarks(int n, char kind, (List<ObjectBox> Items, int Total) set, Core.ViewSpec view, Core.PxRect area, Core.PxRect clip, Core.PxRect src, int w, int h, long? forN, bool skipTouched)
+    {
+        var shown = new List<Core.MarkPlacement.Boxed>();
+        int total = set.Total;
+        int budget = Core.CurvePath.PerPicture;
+        bool shapes = kind == Core.Markers.Result && set.Total <= Core.MarkPlacement.BoxesPerKind;   // more objects than that: one box, no shapes
+        foreach (var o in set.Items)
+        {
+            int state = skipTouched ? ObjectTouched?.Invoke(o.Id) ?? 0 : 0;
+            if (state == 1) { total--; continue; }   // changed since its extents were read: the picture may show it elsewhere
+            if (Core.MarkPlacement.ObjectBox(view, area, src, w, h, o.Min, o.Max, out var why, clip) is { } box) shown.Add(new Core.MarkPlacement.Boxed(box, o.Handle, state == 2 ? "erased" : o.What, shapes && o.Chain != null ? PathOf(o.Chain, view, area, src, w, h, ref budget) : null, shapes && o.Ink));   // erased: where it was, gone from this picture
+            else if (set.Items.Count <= 5) Log.Info($"shot {n}: mark for object {o.Handle} left out: {why}");
+        }
+        if (shown.Count < set.Items.Count - (set.Total - total) && set.Items.Count > 5) Log.Info($"shot {n}: {set.Items.Count - (set.Total - total) - shown.Count} of {set.Items.Count} object marks left out (outside the drawing area or the picture)");
+        return Core.MarkPlacement.Boxes(kind, shown, total, forN);
     }
 
     // ---- pictures taken after the click has settled -------------------------------------------------------------------------
@@ -313,11 +404,7 @@ sealed class ShotService
     public void FlushDeferred() => PumpDeferred(long.MaxValue, true);
 
     /// <summary>The screen point where the person clicked for event <paramref name="n"/>: its picture points at it.</summary>
-    public void NoteClick(int n, int x, int y) { if (_arrows && n > 0) _clicks[n] = (x, y); }
-
-    /// <summary>The arrow for event <paramref name="n"/>'s picture of the screen rectangle (<paramref name="src"/>) saved at <paramref name="w"/> x <paramref name="h"/>, or null.</summary>
-    ArrowLine? ArrowFor(int n, Core.PxRect src, int w, int h) =>
-        _arrows && _clicks.TryGetValue(n, out var c) && src.Contains(c.X, c.Y) ? ClickArrow.ForImage(c.X, c.Y, src, w, h) : null;   // a click outside what the picture shows has no place in it
+    public void NoteClick(int n, int x, int y) { if (_enabled && n > 0) _clicks[n] = (x, y); }
 
     /// <summary>The closing input of event <paramref name="n"/> was not a mouse click: an earlier click's point is no longer its.</summary>
     public void ForgetClick(int n) => _clicks.Remove(n);
@@ -340,7 +427,7 @@ sealed class ShotService
         _sched.Clear(); _blankLogged.Clear();
         _tasks.Clear();
         _afterTaken.Clear();
-        _clicks.Clear(); _rects.Clear(); _suppressed.Clear(); _deferred.Clear(); _fallback.Clear(); _held.Clear(); _boxOnly.Clear(); _opened.Clear(); _openedState.Clear(); _extra.Clear();
+        _clicks.Clear(); _rects.Clear(); _suppressed.Clear(); _deferred.Clear(); _fallback.Clear(); _held.Clear(); _opened.Clear(); _openedState.Clear(); _info.Clear(); _ents.Clear(); _results.Clear(); _fields.Clear(); _openedBox.Clear(); _extra.Clear(); _objectsNoted.Clear();
         _gate.Clear(); _heldKind.Clear(); _endWrite.Clear(); _picks.Clear(); _pickShown.Clear();
         _sessionPath = sessionPath;
         _folder = Path.Combine(Path.GetDirectoryName(sessionPath) ?? "", ShotNaming.FolderFor(sessionPath));
@@ -400,6 +487,7 @@ sealed class ShotService
     /// <summary>Fulfils what is due. <paramref name="force"/>: everything pending now (recording is stopping).</summary>
     public void Pump(long nowMs, bool force = false)
     {
+        if (_enabled && Prepare != null) { try { Prepare(); } catch (Exception ex) { Log.Error("shot prepare", ex); } }
         if (_enabled) PumpDeferred(nowMs, force);
         if (_enabled && _sched.Pending == 0) PumpFallbacks(nowMs, force);
         if (!_enabled || _sched.Pending == 0) return;
@@ -413,6 +501,9 @@ sealed class ShotService
         }
         PumpFallbacks(nowMs, force);
     }
+
+    /// <summary>Called at the start of every <see cref="Pump"/> (UI thread, timer or idle): data that pictures need and that must not be read inside an event handler (the extents of what an answer selected).</summary>
+    public Action? Prepare { get; set; }
 
     /// <summary>True while a dialog that may be a flash (see <see cref="FlashDialog"/>) is on screen: no picture is taken then (not of the dialog, not of the window, which would show it).</summary>
     public Func<bool>? Hold { get; set; }
@@ -431,7 +522,7 @@ sealed class ShotService
             // the end picture is always the whole AutoCAD window (never a crop, classic or smart); when a palette opened during the command it gets a box and the document a caption
             try
             {
-                if (OpenedProbe(r.N) is { } opened) { _opened[r.N] = opened.Name; if (opened.State.Length > 0) _openedState[r.N] = opened.State; NoteBoxOnly(r.N, opened.Rect); }
+                if (OpenedProbe(r.N) is { } opened) { _opened[r.N] = opened.Name; if (opened.State.Length > 0) _openedState[r.N] = opened.State; _openedBox[r.N] = opened.Rect; }
                 else if (LateWatching?.Invoke(r.N) == true) { _gate.Hold(r.N); _heldKind[r.N] = r.Kind; }
             }
             catch (Exception ex) { Log.Error($"shot {r.N} palette opened", ex); }
@@ -439,7 +530,7 @@ sealed class ShotService
         if (_openedState.TryGetValue(r.N, out var openedState) && _opened.TryGetValue(r.N, out var openedName) && OpenedRecheck != null && !OpenedRecheck(openedName, openedState))
         {
             Log.Info($"end picture {r.N}: the {openedName} palette shows expanded at the capture, not as a {openedState} strip: no box, no caption");
-            _opened.TryRemove(r.N, out _); _openedState.TryRemove(r.N, out _); _rects.Remove(r.N); _boxOnly.Remove(r.N);
+            _opened.TryRemove(r.N, out _); _openedState.TryRemove(r.N, out _); _openedBox.Remove(r.N);
         }
         if (r.Kind is "ribbon" or "palette" && _suppressed.Contains(r.N)) return true;   // the picture was taken when the button was clicked (ribbon), or is the palette's own crop (smart zoom)
         if (r.Target == ShotTarget.Dialog)
@@ -467,7 +558,11 @@ sealed class ShotService
     public void DialogAfter(int n, IntPtr hwnd)
     {
         if (!_enabled || n <= 0 || hwnd == IntPtr.Zero || !Win.IsWindowVisible(hwnd)) return;
-        try { Grab(n, "dialog-after", hwnd, "dialog-after", announce: _afterTaken.Add(n)); }
+        try
+        {
+            if (_afterTaken.Add(n)) _gate.Hold(n);   // its `shot` event waits until the dialog closes: a second OK (a validation message sent the person back) replaces the picture, and the event says what the last one shows
+            Grab(n, "dialog-after", hwnd, "dialog-after", announce: true);
+        }
         catch (Exception ex) { Log.Error($"shot {n} dialog-after", ex); }
     }
 
@@ -525,20 +620,14 @@ sealed class ShotService
         var rel = ShotNaming.RelativePathFor(_sessionPath, n, kind);
         var onShot = _onShot;
         var (nw, nh) = what == "window" && !keepSize ? ShotImage.FitSize(p.Width, p.Height) : (p.Width, p.Height);
-        var (box, arrow) = p.HasOrigin ? MarksFor(n, new Core.PxRect(p.Left, p.Top, p.Left + p.SrcWidth, p.Top + p.SrcHeight), nw, nh) : (null, null);
-        var extra = p.HasOrigin ? ExtraFor(n, new Core.PxRect(p.Left, p.Top, p.Left + p.SrcWidth, p.Top + p.SrcHeight), nw, nh) : null;
+        var info = p.HasOrigin ? BuildInfo(n, kind, new Core.PxRect(p.Left, p.Top, p.Left + p.SrcWidth, p.Top + p.SrcHeight), nw, nh, whole: false, null) : new Core.ShotInfo(nw, nh, new List<Core.ShotMark>());
         var t = Task.Run(() =>
         {
             try
             {
                 Directory.CreateDirectory(Path.GetDirectoryName(path)!);
                 var data = nw == p.Width && nh == p.Height ? p.Pixels : ShotImage.Scale(p.Pixels, p.Width, p.Height, nw, nh);
-                if (box != null || arrow != null || extra != null) { if (ReferenceEquals(data, p.Pixels)) data = (byte[])data.Clone(); }
-                var a = arrow?.Invoke(data);   // decided on the picture as it is, before the frame is drawn on it
-                if (extra is { } ex) Annotate.Draw(data, nw, nh, new[] { ex });
-                if (box is { } bx) Annotate.Draw(data, nw, nh, new[] { bx });
-                if (a is { } al) Annotate.DrawArrow(data, nw, nh, al);
-                Png.Write(path, nw, nh, data); onShot(n, rel, what);
+                Png.Write(path, nw, nh, data); _info[n] = info; onShot(n, rel, what);
             }
             catch (Exception ex) { Log.Error($"shot {n} write", ex); }
         });
@@ -561,14 +650,15 @@ sealed class ShotService
         var onShot = _onShot;
         // an end picture the late-palette watch holds: its first write and a retake's are counted by the gate, which says when the one `shot` event is written
         bool early = !retake && announce && _gate.EarlyStarted(n);
-        if (retake && !_gate.RetakeStarted(n, rel, what)) { _opened.TryRemove(n, out _); _openedState.TryRemove(n, out _); _rects.Remove(n); _boxOnly.Remove(n); return false; }
+        if (retake && !_gate.RetakeStarted(n, rel, what)) { _opened.TryRemove(n, out _); _openedState.TryRemove(n, out _); _openedBox.Remove(n); return false; }
         Task? prev = null;
-        if (retake) { _retakeStarted = true; _endWrite.TryGetValue(n, out prev); }
+        if (retake) _retakeStarted = true;
+        if (retake || early) _endWrite.TryGetValue(n, out prev);   // one file name, never two writers at once
         var (nw, nh) = what == "window" ? ShotImage.FitSize(w, h) : (w, h);
-        var (box, arrow) = MarksFor(n, new Core.PxRect(b.Left, b.Top, b.Right, b.Bottom), nw, nh);   // logical rectangle: the pixels are physical (ScreenSpace)
-        var extra = ExtraFor(n, new Core.PxRect(b.Left, b.Top, b.Right, b.Bottom), nw, nh);
-        var spotSrc = new Core.PxRect(b.Left, b.Top, b.Right, b.Bottom);
-        var spots = what == "window" && hwnd == _main ? PickSpotsFor(n, kind, spotSrc, retake) : null;   // clicks in the drawing this picture shows
+        var spotSrc = new Core.PxRect(b.Left, b.Top, b.Right, b.Bottom);   // logical rectangle: the pixels are physical (ScreenSpace)
+        bool whole = what == "window" && hwnd == _main;
+        var spots = whole ? PickSpotsFor(n, kind, spotSrc, retake) : null;   // clicks in the drawing this picture shows
+        var info = BuildInfo(n, kind, spotSrc, nw, nh, whole, spots);
         Action work = () =>
         {
             bool ok = false;
@@ -576,13 +666,8 @@ sealed class ShotService
             {
                 Directory.CreateDirectory(Path.GetDirectoryName(path)!);
                 var data = nw == w && nh == h ? px : ShotImage.Scale(px, w, h, nw, nh);
-                var a = arrow?.Invoke(data);   // decided on the picture as it is, before the frame is drawn on it
-                var pickArrows = spots == null ? null : Core.DrawingPicks.Arrows(spots, spotSrc, nw, nh, data);
-                if (extra is { } ex) Annotate.Draw(data, nw, nh, new[] { ex });
-                if (box is { } bx) Annotate.Draw(data, nw, nh, new[] { bx });
-                if (a is { } al) Annotate.DrawArrow(data, nw, nh, al);
-                if (pickArrows != null) foreach (var pa in pickArrows) Annotate.DrawArrow(data, nw, nh, pa);
                 Png.Write(path, nw, nh, data);
+                _info[n] = info;
                 ok = true;
             }
             catch (Exception ex) { Log.Error($"shot {n} write", ex); }
@@ -611,7 +696,7 @@ sealed class ShotService
 
     public void End()
     {
-        _clicks.Clear(); _rects.Clear(); _suppressed.Clear(); _deferred.Clear(); _fallback.Clear(); _held.Clear(); _boxOnly.Clear(); _picks.Clear(); _pickShown.Clear();
+        _clicks.Clear(); _rects.Clear(); _suppressed.Clear(); _deferred.Clear(); _fallback.Clear(); _held.Clear(); _picks.Clear(); _pickShown.Clear(); _ents.Clear(); _results.Clear(); _fields.Clear(); _openedBox.Clear(); _extra.Clear();
         _sched.Clear();
         _enabled = false;
         _onShot = (_, _, _) => { };

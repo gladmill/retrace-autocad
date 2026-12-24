@@ -198,14 +198,56 @@ public class DialogClickPictureTests : IDisposable
     public void A_named_control_keeps_its_label() => Assert.Equal("**Parts**", ControlWords.Name("Parts", "tree", l => "**" + l + "**"));
 
     [Fact]
-    public void The_settings_split_the_test_document_arrows_from_the_training_ones()
+    public void The_markers_setting_replaces_the_two_arrow_keys_and_old_files_still_read()
     {
         var s = new RetraceSettings();
+        Assert.Equal("ciper", s.PictureMarkers);
         Assert.True(s.TestDocArrows);
+        Assert.True(s.DrawingClickArrows);
         Assert.False(s.ShowClickArrows);
         var back = System.Text.Json.JsonSerializer.Deserialize<RetraceSettings>("""{"showClickArrows":true}""")!;
         Assert.True(back.ShowClickArrows);
-        Assert.True(back.TestDocArrows);   // an old settings file: the test document gets its arrows, the training document keeps its value
-        Assert.False(System.Text.Json.JsonSerializer.Deserialize<RetraceSettings>("""{"testDocArrows":false}""")!.TestDocArrows);
+        Assert.Equal("ciper", back.PictureMarkers);   // an old settings file: every marker, the training document keeps its value
+        Assert.Equal("per", System.Text.Json.JsonSerializer.Deserialize<RetraceSettings>("""{"testDocArrows":false}""")!.PictureMarkers);
+        Assert.Equal("ci", System.Text.Json.JsonSerializer.Deserialize<RetraceSettings>("""{"drawingClickArrows":false}""")!.PictureMarkers);
+        Assert.Equal("", System.Text.Json.JsonSerializer.Deserialize<RetraceSettings>("""{"drawingClickArrows":false,"testDocArrows":false}""")!.PictureMarkers);
+        Assert.False(System.Text.Json.JsonSerializer.Deserialize<RetraceSettings>("""{"testDocArrows":false,"drawingClickArrows":true}""")!.TestDocArrows);
+        // a file with the new key wins over the old keys; letters are cleaned (known ones, once, in the legend's order)
+        Assert.Equal("ce", System.Text.Json.JsonSerializer.Deserialize<RetraceSettings>("""{"markers":"x e c e","testDocArrows":false}""")!.PictureMarkers);
+        Assert.Equal("", System.Text.Json.JsonSerializer.Deserialize<RetraceSettings>("""{"markers":""}""")!.PictureMarkers);
+    }
+
+    [Fact]
+    public void Only_the_new_keys_are_written_and_the_guide_options_follow_the_settings()
+    {
+        var s = System.Text.Json.JsonSerializer.Deserialize<RetraceSettings>("""{"testDocArrows":false,"overviewPage":false,"allPictures":true}""")!;
+        var json = System.Text.Json.JsonSerializer.Serialize(s);
+        Assert.Contains("\"markers\":\"per\"", json);
+        Assert.DoesNotContain("testDocArrows", json);
+        Assert.DoesNotContain("drawingClickArrows", json);
+        var o = s.GuideOptions();
+        Assert.Equal("per", o.PictureMarkers);
+        Assert.False(o.Overview);
+        Assert.True(o.AllPictures);
+        var d = new RetraceSettings().GuideOptions();
+        Assert.Equal("ciper", d.PictureMarkers);
+        Assert.True(d.Overview);
+        Assert.False(d.AllPictures);
+    }
+
+    [Fact]
+    public void An_unreadable_key_in_a_settings_file_keeps_the_others_and_the_old_arrow_keys_still_count()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "retrace-markers-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            Directory.CreateDirectory(root);
+            File.WriteAllText(Paths.SettingsFile(root), "{ \"statusBoard\": true, \"overviewPage\": \"x\", \"testDocArrows\": false }");
+            var back = RetraceSettings.Load(root);
+            Assert.Equal("per", back.PictureMarkers);
+            Assert.True(back.OverviewPage);
+            Assert.Contains("overviewPage", back.UnreadableKeys);
+        }
+        finally { try { Directory.Delete(root, true); } catch (IOException) { } }
     }
 }

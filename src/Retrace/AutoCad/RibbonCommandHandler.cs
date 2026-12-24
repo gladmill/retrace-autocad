@@ -41,6 +41,19 @@ public sealed class RibbonCommandHandler : System.Windows.Input.ICommand
     }
 }
 
+/// <summary>A click on a Quick Access Toolbar button leaves the keyboard with that button: what is typed next is lost, and its Enter or Space presses the button again.</summary>
+static class QatFocus
+{
+    /// <summary>Gives the keyboard back to the drawing, so the next command can be typed. Called at the end of every click on one of Retrace's own toolbar buttons;
+    /// does nothing while a replay runs, which decides itself what has the keyboard.</summary>
+    public static void ToDrawing()
+    {
+        if (Replayer.Current != null || TestQueue.Active != null) return;
+        try { Autodesk.AutoCAD.Internal.Utils.SetFocusToDwgView(); }
+        catch (System.Exception ex) { Log.Error("focus to the drawing", ex); }
+    }
+}
+
 /// <summary>The Quick Access Toolbar's checkpoint button: a click only sets a flag; the next Idle takes the checkpoint the way the checkpoint shortcut does (no ^C^C: a running command is not cancelled). Its id starts with RETRACE,
 /// so a recording sees no click on it, only the checkpoint.</summary>
 public sealed class MarkQatHandler : System.Windows.Input.ICommand
@@ -51,7 +64,12 @@ public sealed class MarkQatHandler : System.Windows.Input.ICommand
 
     public void Execute(object? parameter)
     {
-        try { Recorder.Instance.DisownInput(); RibbonInstaller.MarkClicked(); }   // the click answers no prompt
+        try
+        {
+            Recorder.Instance.DisownInput();   // the click answers no prompt
+            RibbonInstaller.MarkClicked();
+            QatFocus.ToDrawing();
+        }
         catch (System.Exception ex) { Log.Error("checkpoint button click", ex); }
     }
 }
@@ -78,9 +96,9 @@ public sealed class RecordQatHandler : System.Windows.Input.ICommand
                 case RecordClickAction.PrintNotRecording: Commands.Print(QatRules.NotRecordingLine); break;
                 case RecordClickAction.Run:
                     RibbonCommandHandler.Run(_start ? "RETRACERECORD" : "RETRACESTOP", _start ? "^C^C_RETRACERECORD " : "^C^C_RETRACESTOP ");
-                    Autodesk.AutoCAD.Internal.Utils.SetFocusToDwgView();   // the click leaves the keyboard with the toolbar: the test name typed next would go nowhere
                     break;
             }
+            QatFocus.ToDrawing();
         }
         catch (System.Exception ex) { Log.Error(_start ? "start button click" : "stop button click", ex); }
     }
@@ -134,7 +152,12 @@ public sealed class TabToggleHandler : System.Windows.Input.ICommand
 
     public void Execute(object? parameter)
     {
-        try { Recorder.Instance.DisownInput(); RibbonInstaller.ToggleFromButton(); }   // the click answers no prompt
+        try
+        {
+            Recorder.Instance.DisownInput();   // the click answers no prompt
+            RibbonInstaller.ToggleFromButton();
+            QatFocus.ToDrawing();
+        }
         catch (System.Exception ex) { Log.Error("tab toggle click", ex); }
     }
 }

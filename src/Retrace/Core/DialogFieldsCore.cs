@@ -311,6 +311,18 @@ public sealed class FieldTracker
         }
     }
 
+    /// <summary>The latest read of the field with this key (its window, for its rectangle); null when it was never read. A key shared by fields on different tabs: the one on <paramref name="tab"/>.</summary>
+    public DialogField? LastOf(string key, string tab = "")
+    {
+        lock (_gate)
+        {
+            DialogField? any = null;
+            foreach (var id in _order)
+                if (_last.TryGetValue(id, out var f) && f.Key == key) { if (f.Tab == tab) return f; any ??= f; }
+            return any;
+        }
+    }
+
     public List<FieldChange> Changes()
     {
         lock (_gate)

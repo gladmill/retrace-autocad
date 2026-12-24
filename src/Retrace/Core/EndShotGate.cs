@@ -35,7 +35,7 @@ public sealed class EndShotGate
         lock (_lock)
         {
             if (!_held.TryGetValue(n, out var e)) return null;
-            e.InFlight--; e.EarlyOk = ok; e.Rel = rel; e.What = what;
+            e.InFlight--; e.EarlyOk |= ok; if (ok || e.Rel.Length == 0) { e.Rel = rel; e.What = what; }   // a later write that failed leaves the picture before it on disk: that one is announced
             return Settle(n, e);
         }
     }

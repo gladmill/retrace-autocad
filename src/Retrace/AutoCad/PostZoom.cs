@@ -8,6 +8,7 @@ namespace Retrace.AutoCad;
 
 /// <summary>Setting <c>postTestZoom</c>: after the last step of a replayed test, the model-space view is set through the API (Editor.SetCurrentView), not with a ZOOM command, so nothing
 /// shows up as a step, in the command history the test compares, or in the recorder. The view is not part of the state hash (that reads entities and layers only).
+/// <c>lastEntity:NN</c> centres on the same object and sizes the window as NN % of the extents of the current space (<see cref="ZoomWindow.InContext"/>): model space, or the paper space of a layout with no floating viewport active (<see cref="ZoomSpaceRule"/>); plain lastEntity and extents leave a layout alone.
 /// "last created" = the newest live entity whose handle is at or above the database's handle seed read when the run's first step started (handles only grow while objects are made, so
 /// the highest one is the one made last, and an object that was there before the test is never taken for the test's work), resolved upward to what sits in model space: see <see cref="ZoomParent"/>
 /// (an attribute to its block reference, a piece of a new block definition to the reference made by the same command, a member of a group made by the command to the whole group); an object that was there before the run is never the target, even when the run added a vertex or an attribute to it.</summary>
@@ -41,8 +42,24 @@ static class PostZoom
             if (!AcApp.DocumentManager.Cast<Document>().Contains(doc) || !ReferenceEquals(doc, AcApp.DocumentManager.MdiActiveDocument)) { blocked = true; return null; }
             if ((!atCommandEnd && !ViewRestorer.Quiet(doc)) || SdiDocs.IsModalOpen()) { blocked = true; return null; }
             var db = doc.Database;
-            if (!db.TileMode) return null;   // a layout is current: the view is left alone
-            if (requireCreated && !AnyCreated(db, seed)) return null;
+            int cvport = 0;
+            if (!db.TileMode) { try { cvport = Convert.ToInt32(AcApp.GetSystemVariable("CVPORT")); } catch { } }
+            var space = ZoomSpaceRule.Decide(db.TileMode, cvport, PostTestZoomModes.PercentOf(mode) != null, out var spaceWhy);
+            if (space == ZoomSpace.LeaveAlone)   // a layout is current (only lastEntity:NN works in paper space): the view is left alone
+            {
+                if (PostTestZoomModes.PercentOf(mode) != null) Log.Info("post-test zoom: " + spaceWhy + "; the view is left as it is");
+                return null;
+            }
+            ObjectId spaceId = SymbolUtilityServices.GetBlockModelSpaceId(db);
+            if (space == ZoomSpace.Paper)
+            {
+                spaceId = db.CurrentSpaceId;
+                using var chk = db.TransactionManager.StartOpenCloseTransaction();
+                if (spaceId.IsNull || spaceId == SymbolUtilityServices.GetBlockModelSpaceId(db) || chk.GetObject(spaceId, OpenMode.ForRead) is not BlockTableRecord { IsLayout: true })
+                { Log.Info("post-test zoom: the current space is not the paper space of a layout; the view is left as it is"); return null; }
+            }
+            var spaceName = space == ZoomSpace.Paper ? "paper space" : "model space";
+            if (requireCreated && !AnyCreated(db, seed, spaceId)) return null;
             using var locked = doc.LockDocument();
             var ed = doc.Editor;
             using var cur = ed.GetCurrentView();
@@ -59,37 +76,60 @@ static class PostZoom
             else
             {
                 if (seed <= 0) return null;
-                if (!LastCreated(db, seed, smallSide, out lo, out hi, out what)) return null;
+                if (!LastCreated(db, seed, smallSide, spaceId, out lo, out hi, out what)) return null;
             }
             if (hi.X < lo.X || hi.Y < lo.Y || hi.Z < lo.Z) return null;
             if (hi.X - lo.X > MaxSpan || hi.Y - lo.Y > MaxSpan || hi.Z - lo.Z > MaxSpan) { Log.Info("post-test zoom: the extents are absurd (an infinite line?); the view is left as it is"); return null; }   // an empty drawing reports a reversed box; checked here, before the corners are turned into the view's coordinates
             if (cur.Height <= 0 || cur.Width <= 0) return null;
             if (cur.PerspectiveEnabled) { Log.Info("post-test zoom: the view is a perspective view; the view is left as it is"); return null; }
             var toDcs = Dcs(cur).Inverse();
-            double x0 = double.MaxValue, y0 = double.MaxValue, x1 = double.MinValue, y1 = double.MinValue;
-            for (int i = 0; i < 8; i++)
-            {
-                var p = new Point3d((i & 1) == 0 ? lo.X : hi.X, (i & 2) == 0 ? lo.Y : hi.Y, (i & 4) == 0 ? lo.Z : hi.Z).TransformBy(toDcs);
-                x0 = Math.Min(x0, p.X); x1 = Math.Max(x1, p.X); y0 = Math.Min(y0, p.Y); y1 = Math.Max(y1, p.Y);
-            }
+            var (x0, y0, x1, y1) = DcsBox(lo, hi, toDcs);
             var margin = mode == PostTestZoomModes.Extents ? ExtentsMargin : Margin;
-            if (ZoomWindow.FitStable(x0, y0, x1, y1, cur.Width, cur.Height, margin, PointFraction, PointMemory, m => Log.Info("post-test zoom: " + m)) is not { } w) return null;
+            ZoomWindow? win = null;
+            if (PostTestZoomModes.PercentOf(mode) is { } pct)
+            {
+                // the object in context: pct % of the extents of the space as the drawing is now (fresh: UpdateExt for model space as the extents mode reads them, a walk over the layout's objects for paper space), centred on the object
+                Point3d elo, ehi;
+                if (space == ZoomSpace.Paper)
+                {
+                    if (!PaperExtents(db, spaceId, out elo, out ehi, out var timedOut)) { elo = new Point3d(1e20, 1e20, 1e20); ehi = new Point3d(-1e20, -1e20, -1e20); if (timedOut) return null; }
+                }
+                else { db.UpdateExt(true); elo = db.Extmin; ehi = db.Extmax; }
+                if (ehi.X < elo.X || ehi.Y < elo.Y || ehi.Z < elo.Z || ehi.X - elo.X > MaxSpan || ehi.Y - elo.Y > MaxSpan || ehi.Z - elo.Z > MaxSpan)
+                    Log.Info("post-test zoom: the extents of " + spaceName + " are empty or absurd (an infinite line?); " + mode + " zooms to the object alone");
+                else
+                {
+                    var (ex0, ey0, ex1, ey1) = DcsBox(elo, ehi, toDcs);
+                    win = ZoomWindow.InContext(x0, y0, x1, y1, ex0, ey0, ex1, ey1, pct, cur.Width / cur.Height, margin);
+                    if (win == null) Log.Info("post-test zoom: the extents of " + spaceName + " are no use for the window (" + $"{ex1 - ex0:0.###} x {ey1 - ey0:0.###}" + "); " + mode + " zooms to the object alone");
+                    else what += $", {pct} % of the extents {ex1 - ex0:0.###} x {ey1 - ey0:0.###}";
+                }
+            }
+            if ((win ?? ZoomWindow.FitStable(x0, y0, x1, y1, cur.Width, cur.Height, margin, PointFraction, PointMemory, m => Log.Info("post-test zoom: " + m))) is not { } w) return null;
             using var nv = ed.GetCurrentView();   // a copy of the view: every property the zoom does not set stays
             nv.CenterPoint = new Point2d(w.CenterX, w.CenterY);
             nv.Width = w.Width; nv.Height = w.Height;
             ed.SetCurrentView(nv);
+            try
+            {
+                using var back = ed.GetCurrentView();   // read back: the view is what was asked, or the log says it is not
+                if (!ZoomSpaceRule.ViewAgrees(w, back.CenterPoint.X, back.CenterPoint.Y, back.Width, back.Height))
+                    Log.Info($"post-test zoom: the view read back is {back.Width:0.###} x {back.Height:0.###} at {back.CenterPoint.X:0.###},{back.CenterPoint.Y:0.###}, not the window asked for ({w.Width:0.###} x {w.Height:0.###} at {w.CenterX:0.###},{w.CenterY:0.###}) in {spaceName}");
+            }
+            catch (Exception ex) { Log.Info("post-test zoom: the view could not be read back (" + ex.Message + ")"); }
+            if (space == ZoomSpace.Paper) what = "paper space, " + what;
             return $"{what}, window {w.Width:0.###} x {w.Height:0.###} at {w.CenterX:0.###},{w.CenterY:0.###}";
         }
         catch (Exception ex) { Log.Error(requireCreated ? "record zoom" : "post-test zoom", ex); return null; }
     }
 
     /// <summary>True when a live model-space object has a handle at or above <paramref name="seed"/>. The handle seed is compared first: unchanged means nothing at all was made.</summary>
-    static bool AnyCreated(Database db, long seed)
+    static bool AnyCreated(Database db, long seed, ObjectId spaceId)
     {
         if (seed <= 0) return false;
         try { if (db.Handseed.Value == seed) return false; } catch { }
         using var tr = db.TransactionManager.StartOpenCloseTransaction();
-        var ms = (BlockTableRecord)tr.GetObject(SymbolUtilityServices.GetBlockModelSpaceId(db), OpenMode.ForRead);
+        var ms = (BlockTableRecord)tr.GetObject(spaceId, OpenMode.ForRead);
         return RecordZoomRules.Created(seed, ms.Cast<ObjectId>().Select(id => id.Handle.Value));
     }
 
@@ -99,20 +139,20 @@ static class PostZoom
     /// entity and can be resolved upward to a new object (attribute to its block reference, a piece inside a block definition to the reference made by the same command, a group made by the command
     /// to the whole group), its extents (all members' for a group) in WCS. The walk has a time budget (<see cref="BudgetMs"/>); past it, or when nothing resolves, the newest model-space object is used.
     /// False when the run made none or nothing has usable extents.</summary>
-    static bool LastCreated(Database db, long seed, double smallSide, out Point3d lo, out Point3d hi, out string what)
+    static bool LastCreated(Database db, long seed, double smallSide, ObjectId spaceId, out Point3d lo, out Point3d hi, out string what)
     {
         lo = hi = Point3d.Origin; what = "";
         var sw = System.Diagnostics.Stopwatch.StartNew();
         bool Expired() => sw.ElapsedMilliseconds > BudgetMs;
         using var tr = db.TransactionManager.StartOpenCloseTransaction();
-        var owners = new AcOwners(db, tr);
+        var owners = new AcOwners(db, tr, spaceId);
         ZoomTarget<AcOwners.Ob>? target = null;
         bool timedOut = false;
         try { target = ZoomParent.Newest(seed, owners.Candidates(seed, Expired), owners, out timedOut, Expired, (c, ex) => Log.Info("post-test zoom: object " + c.Id.Handle + " skipped (" + ex.Message + ")")); }
         catch (Exception ex) { Log.Info("post-test zoom: resolving the newest object failed (" + ex.Message + "); the newest model-space object is used"); }
         if (timedOut) Log.Info("post-test zoom: resolving the newest object took more than " + BudgetMs + " ms (" + owners.Probes + " handles looked at); the newest model-space object is used");
         var walkMs = sw.ElapsedMilliseconds;
-        target ??= NewestInModelSpace(db, seed, tr);
+        target ??= NewestInSpace(spaceId, seed, tr);
         if (target == null) return false;
         var boxes = new List<ZoomBox>();
         // Bounds / Explode fall-backs and their log lines only for a single object or a group of at most MaxFallbackMembers: a group of thousands gets none (one summary line), so the work and the log stay bounded
@@ -123,7 +163,7 @@ static class PostZoom
             try
             {
                 var ent = tr.GetObject(o.Id, OpenMode.ForRead) as Entity;
-                if (ent == null || ent.BlockId != SymbolUtilityServices.GetBlockModelSpaceId(db)) continue;   // a group member in another space
+                if (ent == null || ent.BlockId != spaceId) continue;   // a group member in another space
                 var pick = ExtentsOf(ent, smallSide, fallbacks);
                 if (pick.Rule == ZoomExtentsRule.Point && !fallbacks) pointLike++;
                 if (logged < 5 || (fallbacks && pick.Rule != ZoomExtentsRule.Object))
@@ -213,15 +253,47 @@ static class PostZoom
         return e;
     }
 
-    /// <summary>The old rule, when the walk found nothing it could resolve (or ran out of time): the model-space object with the highest handle at or above the seed.</summary>
-    static ZoomTarget<AcOwners.Ob>? NewestInModelSpace(Database db, long seed, Transaction tr)
+    public const int PaperExtentsBudgetMs = 500;   // lastEntity:NN in a layout: the walk over the layout's objects may take this long, then the view is left alone
+
+    /// <summary>The extents of the objects of a layout's paper space, the union of their usable GeometricExtents: infinite lines and rays and anything with an unusable box are left out, as is the layout's
+    /// own main viewport (number 1, as large as the paper). False with <paramref name="timedOut"/> when the time budget ran out (the caller leaves the view alone), false alone when nothing usable is there.</summary>
+    static bool PaperExtents(Database db, ObjectId spaceId, out Point3d lo, out Point3d hi, out bool timedOut)
     {
-        if (tr.GetObject(SymbolUtilityServices.GetBlockModelSpaceId(db), OpenMode.ForRead) is not BlockTableRecord ms) return null;
+        lo = hi = Point3d.Origin; timedOut = false;
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        using var tr = db.TransactionManager.StartOpenCloseTransaction();
+        var btr = (BlockTableRecord)tr.GetObject(spaceId, OpenMode.ForRead);
+        var boxes = new List<ZoomBox>();
+        int n = 0;
+        foreach (ObjectId id in btr)
+        {
+            if (sw.ElapsedMilliseconds > PaperExtentsBudgetMs) { timedOut = true; Log.Info("post-test zoom: the extents of the layout took more than " + PaperExtentsBudgetMs + " ms (" + n + " objects); the view is left as it is"); return false; }
+            n++;
+            try
+            {
+                if (id.IsErased || !id.ObjectClass.IsDerivedFrom(Autodesk.AutoCAD.Runtime.RXObject.GetClass(typeof(Entity)))) continue;
+                var ent = (Entity)tr.GetObject(id, OpenMode.ForRead);
+                if (ent is Viewport vp && vp.Number == 1) continue;
+                if (ent is Xline || ent is Ray) continue;
+                boxes.Add(ToBox(GeometricOf(ent)));
+            }
+            catch { }   // no extents: left out
+        }
+        if (ZoomBox.Union(boxes, MaxSpan, out var skipped) is not { } u) return false;
+        if (skipped > 0) Log.Info("post-test zoom: " + skipped + " object(s) of the layout with no usable extents left out of its extents");
+        lo = new Point3d(u.MinX, u.MinY, u.MinZ); hi = new Point3d(u.MaxX, u.MaxY, u.MaxZ);
+        return true;
+    }
+
+    /// <summary>The old rule, when the walk found nothing it could resolve (or ran out of time): the model-space object with the highest handle at or above the seed.</summary>
+    static ZoomTarget<AcOwners.Ob>? NewestInSpace(ObjectId spaceId, long seed, Transaction tr)
+    {
+        if (tr.GetObject(spaceId, OpenMode.ForRead) is not BlockTableRecord ms) return null;
         var ids = ms.Cast<ObjectId>().ToList();
         var bestH = RecordZoomRules.Newest(seed, ids.Select(id => id.Handle.Value));
         if (bestH < 0) return null;
         var id = ids.First(i => i.Handle.Value == bestH);
-        return new ZoomTarget<AcOwners.Ob>(new[] { new AcOwners.Ob(id) }, "object " + id.Handle + " (model-space rule)");
+        return new ZoomTarget<AcOwners.Ob>(new[] { new AcOwners.Ob(id) }, "object " + id.Handle + " (space rule)");
     }
 
     /// <summary>The drawing's owner relations for <see cref="ZoomResolver{T}"/>. Nothing here throws on purpose: the resolver's caller skips a candidate that does.</summary>
@@ -235,7 +307,7 @@ static class PostZoom
         readonly Autodesk.AutoCAD.Runtime.RXClass _btr = Autodesk.AutoCAD.Runtime.RXObject.GetClass(typeof(BlockTableRecord));
         readonly Autodesk.AutoCAD.Runtime.RXClass _group = Autodesk.AutoCAD.Runtime.RXObject.GetClass(typeof(Group));
         public long Probes;
-        public AcOwners(Database db, Transaction tr) { _db = db; _tr = tr; _ms = SymbolUtilityServices.GetBlockModelSpaceId(db); }
+        public AcOwners(Database db, Transaction tr, ObjectId space) { _db = db; _tr = tr; _ms = space; }
 
         /// <summary>Live entities with a handle at or above the seed, the highest handle first. Walks the handle range down; the class test needs no open, so a handle that is no entity (a dictionary,
         /// an xrecord, a group) or no object, and an erased one, costs almost nothing. Stops when <paramref name="expired"/> says so.</summary>
@@ -304,6 +376,18 @@ static class PostZoom
             foreach (ObjectId id in g.GetAllEntityIds()) if (!id.IsNull && !id.IsErased) members.Add(new Ob(id));
             return members;
         }
+    }
+
+    /// <summary>The box (WCS corners <paramref name="lo"/>, <paramref name="hi"/>) in the view's own coordinates: the box around its eight corners.</summary>
+    static (double X0, double Y0, double X1, double Y1) DcsBox(Point3d lo, Point3d hi, Matrix3d toDcs)
+    {
+        double x0 = double.MaxValue, y0 = double.MaxValue, x1 = double.MinValue, y1 = double.MinValue;
+        for (int i = 0; i < 8; i++)
+        {
+            var p = new Point3d((i & 1) == 0 ? lo.X : hi.X, (i & 2) == 0 ? lo.Y : hi.Y, (i & 4) == 0 ? lo.Z : hi.Z).TransformBy(toDcs);
+            x0 = Math.Min(x0, p.X); x1 = Math.Max(x1, p.X); y0 = Math.Min(y0, p.Y); y1 = Math.Max(y1, p.Y);
+        }
+        return (x0, y0, x1, y1);
     }
 
     /// <summary>The matrix from the view's own coordinates (DCS) to WCS.</summary>

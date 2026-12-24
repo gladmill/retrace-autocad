@@ -548,12 +548,20 @@ public sealed partial class Commands
                 var ar = Ask.Keywords(ed, new PromptKeywordOptions($"\nDraw a green arrow at each click of a replay and in Tdoc pictures (showClickArrows) [Yes/No] <{(s.ShowClickArrows ? "Yes" : "No")}>: ", "Yes No") { AllowNone = true });
                 if (ar.Status == PromptStatus.Cancel) return;
                 n.ShowClickArrows = ar.Status == PromptStatus.OK ? ar.StringResult == "Yes" : s.ShowClickArrows;
-                var tdArrows = Ask.Keywords(ed, new PromptKeywordOptions($"\nDraw a green rectangle and arrow at each click in the test document pictures (testDocArrows) [Yes/No] <{(s.TestDocArrows ? "Yes" : "No")}>: ", "Yes No") { AllowNone = true });
-                if (tdArrows.Status == PromptStatus.Cancel) return;
-                n.TestDocArrows = tdArrows.Status == PromptStatus.OK ? tdArrows.StringResult == "Yes" : s.TestDocArrows;
-                var drArrows = Ask.Keywords(ed, new PromptKeywordOptions($"\nDraw a green arrow at each click in the drawing in the test document pictures (drawingClickArrows) [Yes/No] <{(s.DrawingClickArrows ? "Yes" : "No")}>: ", "Yes No") { AllowNone = true });
-                if (drArrows.Status == PromptStatus.Cancel) return;
-                n.DrawingClickArrows = drArrows.Status == PromptStatus.OK ? drArrows.StringResult == "Yes" : s.DrawingClickArrows;
+                // the two questions that were here (testDocArrows, drawingClickArrows) keep their places, so a script answering the later ones still lines up
+                var mk = Ask.String(ed, $"\nMarkers drawn on the pictures of the test document (markers): letters of {Markers.All} (c click, i input, p point, e object, r result), or none <{(s.PictureMarkers.Length == 0 ? "none" : s.PictureMarkers)}> (Enter keeps). The pictures are saved clean: change this later and write the document again: ");
+                if (mk.Status == PromptStatus.Cancel) return;
+                var mkt = (mk.StringResult ?? "").Trim();
+                if (mkt.Length > 0)
+                {
+                    var letters = mkt.Replace(",", "").Replace(" ", "").ToLowerInvariant();
+                    if (letters == "none") n.PictureMarkers = "";
+                    else if (letters.Length > 0 && letters.All(c => Markers.All.IndexOf(c) >= 0)) n.PictureMarkers = letters;
+                    else ed.WriteMessage($"\nMarkers not changed: \"{mkt}\" is not made of the letters {Markers.All} (or none).\n");
+                }
+                var ov = Ask.Keywords(ed, new PromptKeywordOptions($"\nThe test document starts with an overview page (overviewPage) [Yes/No] <{(s.OverviewPage ? "Yes" : "No")}>: ", "Yes No") { AllowNone = true });
+                if (ov.Status == PromptStatus.Cancel) return;
+                n.OverviewPage = ov.Status == PromptStatus.OK ? ov.StringResult == "Yes" : s.OverviewPage;
                 var sm = Ask.String(ed, $"\nPictures of the test and training documents (screenshotMode): smart or classic <{s.ScreenshotMode}>: ");
                 if (sm.Status == PromptStatus.Cancel) return;
                 var smt = (sm.StringResult ?? "").Trim();
@@ -563,22 +571,22 @@ public sealed partial class Commands
                     if (!smKnown) ed.WriteMessage($"\nScreenshot mode not changed: \"{smt}\" is not classic or smart.\n");
                     else n.ScreenshotMode = smv;
                 }
-                var pz = Ask.String(ed, $"\nAfter a test, set the model-space view (postTestZoom): none, extents or lastEntity <{s.PostTestZoom}>: ");
+                var pz = Ask.String(ed, $"\nAfter a test, set the model-space view (postTestZoom): none, extents, lastEntity or lastEntity:40 (a share of the drawing extents: {PostTestZoomModes.AllowedPercentsText} %) <{s.PostTestZoom}>: ");
                 if (pz.Status == PromptStatus.Cancel) return;
                 var pzt = (pz.StringResult ?? "").Trim();
                 if (pzt.Length > 0)
                 {
                     var pzv = PostTestZoomModes.Normalize(pzt, out var pzKnown);
-                    if (!pzKnown) ed.WriteMessage($"\nPost-test zoom not changed: \"{pzt}\" is not none, extents or lastEntity.\n");
+                    if (!pzKnown) ed.WriteMessage($"\nPost-test zoom not changed: \"{pzt}\" is not none, extents, lastEntity or lastEntity:NN; NN is {PostTestZoomModes.AllowedPercentsText}.\n");
                     else n.PostTestZoom = pzv;
                 }
-                var rz = Ask.String(ed, $"\nWhile a test runs or is recorded, set the model-space view after each command that creates objects (recordZoom): none, extents or lastEntity <{s.RecordZoom}>: ");
+                var rz = Ask.String(ed, $"\nWhile a test runs or is recorded, set the model-space view after each command that creates objects (recordZoom): none, extents, lastEntity or lastEntity:40 (a share of the drawing extents: {PostTestZoomModes.AllowedPercentsText} %) <{s.RecordZoom}>: ");
                 if (rz.Status == PromptStatus.Cancel) return;
                 var rzt = (rz.StringResult ?? "").Trim();
                 if (rzt.Length > 0)
                 {
                     var rzv = RecordZoomRules.Normalize(rzt);
-                    if (!PostTestZoomModes.IsKnown(rzt)) ed.WriteMessage($"\nTest record execution not changed: \"{rzt}\" is not none, extents or lastEntity.\n");
+                    if (!PostTestZoomModes.IsKnown(rzt)) ed.WriteMessage($"\nTest record execution not changed: \"{rzt}\" is not none, extents, lastEntity or lastEntity:NN; NN is {PostTestZoomModes.AllowedPercentsText}.\n");
                     else n.RecordZoom = rzv;
                 }
                 var rs = Ask.String(ed, $"\nWhen a recording starts from the Retrace tab, switch the ribbon to (recordStartTab): home, last or stay <{Retrace.Core.RecordStartTab.Normalize(s.RecordStartTab)}>: ");
@@ -595,6 +603,9 @@ public sealed partial class Commands
                 var ht = Ask.Keywords(ed, new PromptKeywordOptions($"\nHide the Retrace tab while a recording runs (hideTabWhileRecording) [Yes/No] <{(s.HideTabWhileRecording ? "Yes" : "No")}>: ", "Yes No") { AllowNone = true });
                 if (ht.Status == PromptStatus.Cancel) return;
                 n.HideTabWhileRecording = ht.Status == PromptStatus.OK ? ht.StringResult == "Yes" : s.HideTabWhileRecording;
+                var ap = Ask.Keywords(ed, new PromptKeywordOptions($"\nUnder each picture of the test document, also show every picture of the step (allPictures) [Yes/No] <{(s.AllPictures ? "Yes" : "No")}>: ", "Yes No") { AllowNone = true });
+                if (ap.Status == PromptStatus.Cancel) return;
+                n.AllPictures = ap.Status == PromptStatus.OK ? ap.StringResult == "Yes" : s.AllPictures;
                 SaveAndReport(ed, n);
                 return;
             }
@@ -655,11 +666,12 @@ public sealed partial class Commands
                $"  Tdoc front       : {(s.TdocBringToFront ? "on" : "off")} (RETRACETDOC brings AutoCAD, the dialog or the palette to the front before each picture)\n" +
                $"  SDI discard      : {(s.SdiDiscardChanges ? "on (a test started under SDI throws away the unsaved changes of the open drawing)" : "off (a test refuses to start over a drawing with unsaved changes)")}\n" +
                $"  Click arrows     : {(s.ShowClickArrows ? "on" : "off")} (a green arrow at each click of a replay, and in Tdoc pictures)\n" +
-               $"  Test doc arrows  : {(s.TestDocArrows ? "on" : "off")} (a green rectangle and arrow at each click in the pictures of steps.md, made while recording)\n" +
-               $"  Drawing arrows   : {(s.DrawingClickArrows ? "on" : "off")} (a green arrow at each mouse click in the drawing in the pictures of steps.md, made while recording)\n" +
+               $"  Markers          : {(s.PictureMarkers.Length == 0 ? "none" : s.PictureMarkers)} (letters of {Markers.All} drawn on the pictures of the test document when it is written: c click, i input, p point, e object, r result; the pictures themselves are saved clean)\n" +
+               $"  Overview page    : {(s.OverviewPage ? "on" : "off")} (the test document starts with an overview page)\n" +
+               $"  All pictures     : {(s.AllPictures ? "on" : "off")} (every picture of a step under its composed picture)\n" +
                $"  Screenshot mode  : {s.ScreenshotMode} (smart, the default: zoom on what was clicked, 1:1 crops; classic: one picture of the whole AutoCAD window per step; in the test and training documents)\n" +
-               $"  Post-test zoom   : {s.PostTestZoom} (none, extents, lastEntity: the model-space view after a replayed test's last step, before the end-of-test pictures)\n" +
-               $"  Record zoom      : {s.RecordZoom} (none, extents, lastEntity: the model-space view after each command that creates objects, while recording and replaying)\n" +
+               $"  Post-test zoom   : {s.PostTestZoom} (none, extents, lastEntity, lastEntity:NN with NN % of the drawing extents: the model-space view after a replayed test's last step, before the end-of-test pictures)\n" +
+               $"  Record zoom      : {s.RecordZoom} (none, extents, lastEntity, lastEntity:NN with NN % of the drawing extents: the model-space view after each command that creates objects, while recording and replaying)\n" +
                $"  Tdoc boxes       : {(s.TdocAnnotate ? "on" : "off")} (green numbered boxes on the pictures where the user gives input)\n" +
                $"  Tdoc pause       : {s.TdocStepDelayMs} ms (before each picture, so the screen has repainted)\n" +
                $"  Suite timeout    : {s.SuiteStepTimeoutSeconds} s (RETRACESUITE cancels a step that runs longer and records the test as ERROR)\n" +
@@ -855,7 +867,7 @@ public sealed partial class Commands
             var md = TestFolders.ScriptPath(sessionPath);
             var disp = Dispatcher.CurrentDispatcher;
             var wait = EngineJobs.IsRunning;
-            if (!EngineJobs.WriteSteps(sessionPath, docx, xlsx, r => disp.BeginInvoke(() => ScriptDone(r, sessionPath, md, openWhenDone, reviewWhenDone)), out var runErr))
+            if (!EngineJobs.WriteSteps(sessionPath, docx, xlsx, r => disp.BeginInvoke(() => ScriptDone(r, sessionPath, md, openWhenDone, reviewWhenDone)), out var runErr, s.GuideOptions()))
             { Print($"Steps not written: {runErr} Run RETRACESTEPS in a moment."); return; }
             Print(wait ? "Another Retrace job is running; the steps are queued and written right after it..." : "Writing the steps in the background...");
         }

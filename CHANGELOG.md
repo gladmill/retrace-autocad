@@ -1,5 +1,26 @@
 # Retrace changelog
 
+## 0.6.29 (2026-12-24)
+
+What a user of 0.6.28 must know:
+
+- **The test documents look different.** `steps.docx`, `steps.xlsx` and `steps.md` are now written as an assembly guide (see below). The look of a Word document changes completely; the content of every step stays. Write the documents of an old test again (Open test > Write documents again) to get the new look. A Word or Excel file that a person changed after Retrace wrote it is still kept.
+- **`-RETRACESETTINGS` asks different questions.** The question that was `testDocArrows` now asks for `markers`, the one that was `drawingClickArrows` now asks for `overviewPage`, and a new last question asks for `allPictures`. A script that answers the questions must be changed.
+- **Old arrow settings move over by themselves.** A settings file with `testDocArrows` or `drawingClickArrows` set to `false` starts with the matching markers off. The old keys are read, never written.
+- **Pictures are saved clean.** A new recording holds pictures with nothing drawn into them. Old recordings keep the green frames and arrows they were made with.
+
+What is new:
+
+- **Test documents as an assembly guide** ([docs/test-document.md](docs/test-document.md)). An overview page (the finished drawing, what you need, what you get, the markers, the stages), two steps side by side on a page with a big number, a "Use" box, one composed picture, one bold sentence and the small print, check pages with Pass and Fail boxes, and an end box. Stages end at a checkpoint and take its name: name your checkpoints. More than 12 steps show "Step 14 of 120" instead of dots. The Word file has no fields and no page numbers. `steps.md` gets an `## Overview` section, the marker in front of each action line (`**[c1]** Click **Rectangle**`) and one picture per step; Excel gets a sheet "Overview" after "Steps", the marker in front of each action and the step's picture in its first row. Everything else in `steps.md` is as before, so the replay and the evidence workbook read it the same. If the guide cannot be built, the plain document is written and a warning says so.
+- **Markers and settings.** Five markers on the pictures: `c` click, `i` type or choose, `p` pick a point, `e` select an object, `r` what the step made or changed. New settings `markers` (default `ciper`), `overviewPage` (default on) and `allPictures` (default off), all in the Settings window under "Test document". Changing them needs no new recording: use Open test > Write documents again.
+- **Zoom to the object in context** (`postTestZoom` and `recordZoom`: `lastEntity:10` ... `lastEntity:100`, allowed 10 20 30 40 50 75 80 90 100). The view is centred on the last created object and is that share of the width and height of the extents of model space, grown to the viewport's shape and, when the object is larger, to hold it whole. Plain `lastEntity`, `extents` and `none` are unchanged; unusable extents fall back to plain `lastEntity`. The Settings window has a second drop-down beside each zoom drop-down. It also works in a layout with paper space current (no floating viewport active). Inside a floating viewport the view is left alone. See the README.
+- **Clean pictures and marks as data.** A picture is saved with nothing drawn into it. What used to be drawn (the click, the picked point, the changed field, the selected objects, what the step made) is written as data on the `shot` event (`size`, `area`, `view`, `marks`), and `objects` on the end event of a command. These fields are additive: the schema stays 3 and older readers ignore them. A mark whose place is not certain is left out; there is never a wrong box. See [docs/recording-format.md](docs/recording-format.md).
+- **A step that opens a palette** says so: the palette that opened during the step is boxed on the picture of the command's end ("The ... palette opens").
+- **Open test.** "Write documents again" writes `steps.md`, Word and Excel with the current settings. The Word and Excel buttons write the guide.
+- **After a click on a Retrace button of the Quick Access Toolbar the keyboard is back in the drawing.** The checkpoint button (since 0.6.26) and the tab button kept it: the command typed next was lost, and its Enter pressed the button again, so a recording got a second checkpoint in its place.
+- **Your edits in `steps.md` are safe.** When you edited it, the Word file follows your text in the plain layout, and the window says so. "Write documents again" makes the guide again and keeps your version as `steps (edited).md`.
+- New tools for developers: `tools/scene-harness` draws composed pictures outside AutoCAD, `tools/guide-harness` writes the documents of test folders outside AutoCAD.
+
 ## 0.6.28 (2026-12-23)
 
 - The icons on the Quick Access Toolbar are drawn whole; only their upper left quarter showed.

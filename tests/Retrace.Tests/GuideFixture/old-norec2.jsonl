@@ -1,0 +1,66 @@
+{"autocad":"25.1.0.0","product":"AutoCAD","locale":"EN","workspace":"Drafting & Annotation","plugin":"Retrace 0.6.9","type":"header","schema":3,"name":"norec2","started":"2026-11-22T09:00:00.0000000+00:00"}
+{"t":60,"n":1,"type":"state","doc":"Drawing1.dwg","state":{"count":0,"byType":{},"byLayer":{},"layers":["0"],"hash":"e3b0c44298fc1c14","v":2}}
+{"t":187,"n":2,"type":"doc_active","doc":"Drawing1.dwg"}
+{"t":21992,"n":3,"type":"ribbon","doc":"Drawing1.dwg","id":"INSERTADD","text":"Insert chain...","name":"INSERTADD","itemType":"RibbonButton","tabId":"SAMPLES_TAB","tab":"Retrace Samples","panelId":"","panel":"Dialogs","path":"Dialogs","activeTab":"Retrace Samples"}
+{"t":22035,"n":4,"type":"prompt","kind":"selection","input":true,"by":"mouse","status":"None"}
+{"t":22062,"n":5,"type":"shot","for":3,"file":"screenshots/unused/step-01-click.png","what":"window"}
+{"t":22082,"n":6,"type":"prompt","kind":"selection","input":false,"status":"None"}
+{"t":22089,"n":7,"type":"lisp_start","doc":"Drawing1.dwg","firstLine":"(progn (if (not C:INSERTADD) (load \"C:/temp/retrace-chain/chain.lsp\")) (C:INSERTADD))","startup":false,"script":false}
+{"t":22122,"n":8,"type":"cmd_start","doc":"Drawing1.dwg","command":"UCS","origin":"ribbon","via":"INSERTADD","script":false}
+{"t":22140,"n":9,"type":"prompt","doc":"Drawing1.dwg","kind":"point","seq":1,"input":false,"message":"Specify origin of UCS or [Face/NAmed/OBject/Previous/View/World/X/Y/Z/ZAxis] <World>:","keywords":["Face","NAmed","OBject","Previous","View","World","X","Y","Z","ZAxis"],"status":"Keyword","keyword":"World"}
+{"t":22150,"n":10,"type":"cmd_end","doc":"Drawing1.dwg","command":"UCS"}
+{"t":22153,"n":11,"type":"cmd_start","doc":"Drawing1.dwg","command":"SCRIPT","origin":"typed/other","script":false}
+{"t":22159,"n":12,"type":"prompt","doc":"Drawing1.dwg","kind":"string","seq":2,"input":false,"message":"Enter script file name <C:\\Windows\\System32\\Drawing1.scr>:","status":"Keyword","keyword":"C:/temp/retrace-chain/insertlist.scr"}
+{"t":22160,"n":13,"type":"cmd_end","doc":"Drawing1.dwg","command":"SCRIPT"}
+{"t":22164,"n":14,"type":"lisp_end","doc":"Drawing1.dwg"}
+{"t":22164,"n":15,"type":"lisp_start","doc":"Drawing1.dwg","firstLine":"(setvar \"CMDECHO\" 0)","startup":false,"script":true}
+{"t":22166,"n":16,"type":"lisp_end","doc":"Drawing1.dwg"}
+{"t":22167,"n":17,"type":"cmd_start","doc":"Drawing1.dwg","command":"DRAWINSERTLIST","origin":"typed/other","script":true}
+{"t":22286,"n":18,"type":"modal_enter","doc":"Drawing1.dwg","title":"Autodesk AutoCAD 2026 - [Drawing1.dwg]","windowClass":"AfxMDIFrame140u","main":true}
+{"t":22854,"n":19,"type":"modal_title","doc":"Drawing1.dwg","title":"Insert part","windowClass":"WindowsForms10.Window.8.app.0.e0d36c_r3_ad1","main":false}
+{"t":22960,"n":20,"type":"shot","for":4,"file":"screenshots/unused/004-prompt.png","what":"window"}
+{"t":23079,"n":21,"type":"shot","for":19,"file":"screenshots/unused/step-01-dialog-before.png","what":"dialog"}
+{"t":23278,"n":22,"type":"shot","for":8,"file":"screenshots/unused/step-01-command.png","what":"window"}
+{"t":23559,"n":23,"type":"shot","for":10,"file":"screenshots/unused/step-01-end.png","what":"window"}
+{"t":25181,"n":24,"type":"dialog_pick","doc":"Drawing1.dwg","for":19,"kind":"tree","label":"#6948718","item":"Tools"}
+{"t":25628,"n":25,"type":"shot","for":24,"file":"screenshots/unused/step-01-dialog-click.png","what":"dialog-click"}
+{"t":26906,"n":26,"type":"dialog_pick","doc":"Drawing1.dwg","for":19,"kind":"listview","label":"#16385262","item":"Tall cabinet","row":3}
+{"t":27359,"n":27,"type":"shot","for":26,"file":"screenshots/unused/step-01-dialog-click-2.png","what":"dialog-click"}
+{"t":28680,"n":28,"type":"dialog_click","doc":"Drawing1.dwg","for":19,"button":"Add","id":3671664,"index":1,"fields":[{"key":"name:PartsTree","label":"#6948718","kind":"tree","before":"Parts","after":"Tools"},{"key":"name:CabinetsList","label":"#16385262","kind":"listview","before":"","after":"Tall cabinet","items":[{"text":"Tall cabinet","row":2,"occurrence":1}]}],"read":3,"statics":[{"id":12846152,"text":"Selected: Tools"}]}
+{"t":28742,"n":29,"type":"dialog_values","doc":"Drawing1.dwg","for":19,"title":"Insert part","source":"win32","fields":[],"read":3,"closedWith":"click","button":"Add","statics":[{"id":12846152,"text":"Selected: Tools"}]}
+{"t":28742,"n":30,"type":"modal_leave","doc":"Drawing1.dwg"}
+{"t":28989,"n":31,"type":"shot","for":28,"file":"screenshots/unused/step-01-dialog-click-3.png","what":"dialog-click"}
+{"t":31790,"n":32,"type":"prompt","doc":"Drawing1.dwg","kind":"point","seq":3,"input":true,"by":"keys","message":"Insertion point:","status":"OK","value":[0,0,0]}
+{"t":32050,"n":33,"type":"shot","for":32,"file":"screenshots/unused/step-01-enter-1.png","what":"window"}
+{"t":33347,"n":34,"type":"prompt","doc":"Drawing1.dwg","kind":"angle","seq":4,"input":true,"by":"keys","message":"Rotation angle <0>:","status":"None"}
+{"t":33377,"n":35,"type":"cmd_end","doc":"Drawing1.dwg","command":"DRAWINSERTLIST"}
+{"t":33593,"n":36,"type":"shot","for":34,"file":"screenshots/unused/step-01-enter-2.png","what":"window"}
+{"t":33870,"n":37,"type":"shot","for":35,"file":"screenshots/unused/step-01-end-2.png","what":"window"}
+{"t":35627,"n":38,"type":"cmd_start","doc":"Drawing1.dwg","command":"DRAWTOOLS","origin":"typed/other","script":false}
+{"t":35759,"n":39,"type":"cmd_end","doc":"Drawing1.dwg","command":"DRAWTOOLS"}
+{"t":35880,"n":40,"type":"shot","for":38,"file":"screenshots/step-02-command.png","what":"window"}
+{"t":36119,"n":41,"type":"shot","for":39,"file":"screenshots/step-02-end.png","what":"window"}
+{"t":49403,"n":42,"type":"palette_click","doc":"Drawing1.dwg","palette":"Projects","set":"Retrace Tools","button":"Alpha","kind":"tree","tree":"name:ProjectsTree","treeLabel":"Projects","path":"Projects › Alpha"}
+{"t":49683,"n":43,"type":"shot","for":42,"file":"screenshots/unused/step-03-click.png","what":"window"}
+{"t":49768,"n":44,"type":"shot","for":42,"file":"screenshots/unused/step-03-palette.png","what":"palette"}
+{"t":51166,"n":45,"type":"palette_click","doc":"Drawing1.dwg","palette":"Projects","set":"Retrace Tools","button":"Upload","kind":"toolstrip","buttonFrom":"tooltip","strip":"ProjStrip","stripIndex":1,"itemName":"tsUpload","position":1,"count":6}
+{"t":51431,"n":46,"type":"shot","for":45,"file":"screenshots/unused/step-04-click.png","what":"window"}
+{"t":51511,"n":47,"type":"shot","for":45,"file":"screenshots/unused/step-04-palette.png","what":"palette"}
+{"t":52889,"n":48,"type":"palette_click","doc":"Drawing1.dwg","palette":"Projects","set":"Retrace Tools","button":"Sync","kind":"toolbar","buttonFrom":"tooltip","strip":"ProjToolBar","stripIndex":1,"position":1,"count":3,"cmd":1001}
+{"t":53149,"n":49,"type":"shot","for":48,"file":"screenshots/unused/step-05-click.png","what":"window"}
+{"t":53242,"n":50,"type":"shot","for":48,"file":"screenshots/unused/step-05-palette.png","what":"palette"}
+{"t":56395,"n":51,"type":"palette_click","doc":"Drawing1.dwg","palette":"Projects","set":"Retrace Tools","button":"Export","kind":"toolstrip","buttonFrom":"tooltip","strip":"ProjStrip","stripIndex":1,"itemName":"tsExport","position":5,"count":6,"menu":"As circle"}
+{"t":56661,"n":52,"type":"shot","for":51,"file":"screenshots/unused/step-06-click.png","what":"window"}
+{"t":56718,"n":53,"type":"shot","for":51,"file":"screenshots/unused/step-06-palette.png","what":"palette"}
+{"t":58113,"n":54,"type":"palette_click","doc":"Drawing1.dwg","palette":"Projects","set":"Retrace Tools","button":"Refresh","kind":"toolstrip","buttonFrom":"tooltip","strip":"ProjStrip","stripIndex":1,"itemName":"tsRefresh","position":4,"count":6}
+{"t":58179,"n":55,"type":"modal_enter","doc":"Drawing1.dwg","title":"Retrace Tools","windowClass":"Afx:00007FF71F5C0000:8:0000000000010003:0000000000000000:0000000000000000","main":false}
+{"t":58180,"n":56,"type":"shot","for":54,"file":"screenshots/unused/step-07-palette.png","what":"palette"}
+{"t":58433,"n":57,"type":"shot","for":54,"file":"screenshots/unused/step-07-click.png","what":"window"}
+{"t":58708,"n":58,"type":"modal_title","doc":"Drawing1.dwg","title":"Retrace Tools","windowClass":"#32770","main":false}
+{"t":58988,"n":59,"type":"shot","for":58,"file":"screenshots/unused/step-08-dialog-before.png","what":"dialog"}
+{"t":67647,"n":60,"type":"dialog_values","doc":"Drawing1.dwg","for":58,"title":"Retrace Tools","source":"uia","fields":[],"read":0,"closedWith":"cancel","statics":[{"id":65535,"text":"Refreshed Alpha"}]}
+{"t":67648,"n":61,"type":"modal_leave","doc":"Drawing1.dwg"}
+{"t":69218,"n":62,"type":"mark","doc":"Drawing1.dwg","note":"checkpoint1_retrace_tools_button_cancel","autoName":"checkpoint1_retrace_tools_button_cancel","state":{"count":5,"byType":{"CIRCLE":4,"TEXT":1},"byLayer":{"0":1,"BarSync_Alpha":1,"StripCircle_Alpha":1,"StripRefresh_Alpha":1,"StripUp_Alpha":1},"layers":["0","BarSync_Alpha","StripCircle_Alpha","StripRefresh_Alpha","StripUp_Alpha"],"hash":"94197f4a7753c5bf","v":2},"checks":{"mode":"auto","behaviors":{"layers":{"source":"auto","scope":"items","items":{"BarSync_Alpha":"on=1;frozen=0;locked=0;plot=1;color=7;linetype=Continuous;lineweight=Default;transparency=ByLayer;description=","StripCircle_Alpha":"on=1;frozen=0;locked=0;plot=1;color=7;linetype=Continuous;lineweight=Default;transparency=ByLayer;description=","StripRefresh_Alpha":"on=1;frozen=0;locked=0;plot=1;color=7;linetype=Continuous;lineweight=Default;transparency=ByLayer;description=","StripUp_Alpha":"on=1;frozen=0;locked=0;plot=1;color=7;linetype=Continuous;lineweight=Default;transparency=ByLayer;description="}}}}}
+{"t":69541,"n":63,"type":"shot","for":62,"file":"screenshots/step-09-check.png","what":"window"}
+{"t":78458,"n":64,"type":"end_counts","doc":"Drawing1.dwg","modelspace":5,"layers":5,"layouts":2}
+{"t":78459,"n":65,"type":"session_end","doc":"Drawing1.dwg"}

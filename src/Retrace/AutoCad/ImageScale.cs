@@ -12,6 +12,7 @@ public static class ImageScale
     public static void Install()
     {
         Retrace.Engine.Recordings.ExportXlsx.Rescale = Shrink;
+        Retrace.Engine.Guide.SceneRenderer.Render = SceneRender.Render;   // the composed step pictures of the test document
         Retrace.Engine.Util.DocText.OnLeak = m => Log.Info(m);   // a program message with the product's name reached a document: one log line (the text is not changed)
     }
 

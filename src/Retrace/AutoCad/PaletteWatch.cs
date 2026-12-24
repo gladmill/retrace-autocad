@@ -22,7 +22,11 @@ sealed class PaletteWatch
 
     /// <summary>Values the user changed in <see cref="Where"/> since the last result. Source: "win32" | "wpf"; Read: fields seen. Picture: the
     /// palette as it last looked while open (it may have rolled up or slid away since), or null.</summary>
-    public sealed record Values(Spot Where, string Source, List<FieldChange> Changes, int Read, ShotService.Picture? Picture);
+    public sealed record Values(Spot Where, string Source, List<FieldChange> Changes, int Read, ShotService.Picture? Picture)
+    {
+        /// <summary>The rectangles (screen) of the changed fields, read when the values were taken (the palette alive): the `i` marks of the step's picture.</summary>
+        public List<(string Key, ScreenRect Rect)>? Rects { get; init; }
+    }
 
     sealed class Watched
     {
@@ -347,7 +351,17 @@ sealed class PaletteWatch
             changes = changes.Where(c => !w.Absorb.Any(a => c.Key == a.AbsorbKey && c.Kind == a.AbsorbKind && (a.AbsorbKind == "tree" ? TreePath.Same(c.After, a.AbsorbValue) : c.After == a.AbsorbValue))).ToList();
             w.Absorb.Clear();
         }
-        var result = changes.Count > 0 ? new Values(w.Where, w.Source, changes, w.Tracker.ReadCount, w.Picture) : null;
+        List<(string Key, ScreenRect Rect)>? rects = null;
+        if (changes.Count > 0 && Pictures && !drop)
+        {
+            try
+            {
+                if (IsWindow(w.Where.Page) && IsWindowVisible(w.Where.Page))
+                    rects = w.Source == "wpf" ? FieldRects.Wpf(WpfPalette.ScanPage(w.Where.Page), changes) : FieldRects.Win32(DialogReader.Scan(w.Where.Page), changes);
+            }
+            catch (Exception ex) { Log.Error("palette field rectangles", ex); }
+        }
+        var result = changes.Count > 0 ? new Values(w.Where, w.Source, changes, w.Tracker.ReadCount, w.Picture) { Rects = rects } : null;
         if (drop) _cur = null;
         else { w.Tracker = new FieldTracker(); w.Tracker.Observe(w.Last); }
         return result;

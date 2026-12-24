@@ -55,7 +55,7 @@ public class TestFolderTests : IDisposable
     }
 
     private static List<string> Files(string dir) =>
-        Directory.GetFiles(dir, "*", SearchOption.AllDirectories).Select(f => Path.GetRelativePath(dir, f).Replace('\\', '/')).OrderBy(f => f, StringComparer.Ordinal).ToList();
+        Directory.GetFiles(dir, "*", SearchOption.AllDirectories).Select(f => Path.GetRelativePath(dir, f).Replace('\\', '/')).Where(f => !f.EndsWith(".stamp")).OrderBy(f => f, StringComparer.Ordinal).ToList();   // the hidden stamp of steps.md holds a time: not a picture or a document
 
     // ---- recorder -------------------------------------------------------------------------------------------------
 

@@ -31,7 +31,7 @@ public static class DrawingPicks
 
     /// <summary>The arrows of a picture that is taken again (the end picture of a command, retaken for a palette that opened late): the spots the first picture showed, only while the view is still the one they were placed in
     /// (<paramref name="cachedKey"/> equals <paramref name="nowKey"/>, both known); else none.</summary>
-    public static List<(int X, int Y)>? RetakeSpots(string? cachedKey, List<(int X, int Y)>? cached, string? nowKey) =>
+    public static List<T>? RetakeSpots<T>(string? cachedKey, List<T>? cached, string? nowKey) =>
         cached != null && cachedKey != null && cachedKey == nowKey ? cached : null;
 
     /// <summary>Where a world point is on the screen for a view: the view's own axes (the DCS, turned by the twist, see <see cref="ViewMath.InView"/>) scaled to the screen rectangle that shows it
@@ -65,7 +65,7 @@ public static class DrawingPicks
         string changed = pick.ViewKey == null || nowKey == null ? "the view cannot be compared" : "the view changed after the click";
         if (pick.World == null) return new(pick, null, null, changed + " and the click gave no world point");
         if (pick.View == null) return new(pick, null, null, changed + " and the view of the click is not known (a perspective view, or none was read)");
-        if (pick.View.Space != "model") return new(pick, null, null, changed + " and the click was made in a layout or a viewport of one: the drawing window is not that view's rectangle");
+        if (pick.View.Space is not ("model" or "paper")) return new(pick, null, null, changed + " and the click was made in a floating viewport of a layout: the drawing window is not that view's rectangle");
         if (area is not { } a) return new(pick, null, null, changed + " and the drawing window's rectangle is not known");
         if (WorldToScreen(pick.View, pick.World, a) is not { } was)
             return new(pick, null, null, changed + " and the click does not map into the drawing window through the view it was made in");
@@ -73,7 +73,8 @@ public static class DrawingPicks
             return new(pick, null, null, $"{changed} and the mapping is not proven (the click at {pick.ScreenX},{pick.ScreenY} maps to {was.X},{was.Y} through the view of that moment)");
         var now = nowView();
         if (now == null) return new(pick, null, null, changed + " and the view now cannot be read");
-        if (now.Space != "model") return new(pick, null, null, "the view now is in a layout or a viewport of one");
+        if (now.Space is not ("model" or "paper")) return new(pick, null, null, "the view now is in a floating viewport of a layout");
+        if (now.Space != pick.View.Space || now.Layout != pick.View.Layout) return new(pick, null, null, "the click was made in another space or layout than the view now");
         if (WorldToScreen(now, pick.World, a) is not { } to) return new(pick, null, null, "the picked spot is outside the drawing window in the view now");
         return picture.Contains(to.X, to.Y) ? new(pick, to.X, to.Y, null) : new(pick, null, null, $"the picked spot {to.X},{to.Y} is outside the picture {picture}");
     }

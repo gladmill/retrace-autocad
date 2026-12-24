@@ -47,3 +47,10 @@
   (command "_.DRAWPICK")
   (princ)
 )
+
+;; MAKELISP: the "Make by LISP" button of the Marks Test tab. A LISP command that makes a circle with a command and a line with entmake, for checking the result marks of a LISP run a ribbon click started.
+(defun C:MAKELISP ()
+  (command "_.CIRCLE" "30,30" "10")
+  (entmakex (list '(0 . "LINE") '(8 . "0") (cons 10 (list 0.0 0.0 0.0)) (cons 11 (list 60.0 20.0 0.0))))
+  (princ)
+)
