@@ -11,6 +11,8 @@ static class RibbonIcons
 {
     static readonly Brush Fill = Freeze(new SolidColorBrush(Color.FromRgb(0x2B, 0x6C, 0xB0)));
     static readonly Brush Red = Freeze(new SolidColorBrush(Color.FromRgb(0xC5, 0x30, 0x30)));
+    static readonly Brush Green = Freeze(new SolidColorBrush(Color.FromRgb(0x2F, 0x9E, 0x44)));
+    static readonly Pen Check = Freeze(new Pen(Green, 5) { StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round, LineJoin = PenLineJoin.Round });
     static readonly Pen Line = new(Freeze(new SolidColorBrush(Color.FromRgb(0x2B, 0x6C, 0xB0))), 2.4) { StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round, LineJoin = PenLineJoin.Round };
 
     static T Freeze<T>(T f) where T : Freezable { f.Freeze(); return f; }
@@ -18,9 +20,9 @@ static class RibbonIcons
     // (path data, filled?) per icon name; unfilled paths are stroked
     static (string Data, bool Filled, bool IsRed) Shape(string name) => name switch
     {
-        "record" => ("M16,5 A11,11 0 1 1 15.99,5 Z", true, true),
+        "record" or "stop" => ("M16,5 A11,11 0 1 1 15.99,5 Z", true, name == "stop"),   // start: a green circle, stop: a red one
+        "check" => ("M6,17 L13,24 L26,8", false, false),
         "flag" => ("M9,4 L9,28 M9,6 L24,6 L20,11 L24,16 L9,16", false, false),
-        "stop" => ("M7,7 L25,7 L25,25 L7,25 Z", true, true),
         "info" => ("M16,4 A12,12 0 1 1 15.99,4 Z M14.5,14 L17.5,14 L17.5,24 L14.5,24 Z M14.5,8 L17.5,8 L17.5,11 L14.5,11 Z", true, false),
         "play" => ("M9,5 L26,16 L9,27 Z", true, false),
         "step" => ("M6,5 L10,5 L10,27 L6,27 Z M13,5 L27,16 L13,27 Z", true, false),
@@ -47,11 +49,12 @@ static class RibbonIcons
         {
             var (data, filled, red) = Shape(name);
             var geo = Geometry.Parse(data);
-            var brush = filled ? (red ? Red : Fill) : null;
-            var pen = filled ? null : Line;
+            var brush = filled ? (red ? Red : name == "record" ? Green : Fill) : null;
+            var pen = filled ? null : name == "check" ? Check : Line;
             var group = new DrawingGroup();
             group.Children.Add(new GeometryDrawing(Brushes.Transparent, null, new RectangleGeometry(new Rect(0, 0, 32, 32))));
             group.Children.Add(new GeometryDrawing(brush, pen, geo));
+            group.Transform = new ScaleTransform(size / 32.0, size / 32.0);   // the Quick Access Toolbar draws the picture at its own size and cuts off what is over 16
             group.Freeze();
             var img = new DrawingImage(group);
             img.Freeze();

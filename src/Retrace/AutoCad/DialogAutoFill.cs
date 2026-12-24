@@ -245,6 +245,9 @@ sealed partial class DialogAutoFiller
     /// <summary>The dialog's title as it is now.</summary>
     public string ActualTitle => Native.Exists(_dlg) ? Native.TitleOf(_dlg) : _title ?? "";
 
+    /// <summary>Set by the replay: the open dialog when it is not the window in front; zero when there is none.</summary>
+    public Func<IntPtr>? FindHidden { get; init; }
+
     /// <summary>Set by a Tdoc run: asked each tick, with the dialog filled in, before OK / Cancel is pressed. The close click waits until it
     /// returns true (the run takes its picture meanwhile). Null = no wait. Only the dialog itself, never a nested one.</summary>
     public Func<DialogShot, bool>? BeforeClose { get; init; }
@@ -301,7 +304,14 @@ sealed partial class DialogAutoFiller
         if (_dlg == IntPtr.Zero)
         {
             var h = Native.ForegroundOfThisProcess();
-            if (h != IntPtr.Zero && h != _main && FillMatcher.TitleMatches(_title, Native.TitleOf(h))) { _dlg = h; }
+            if (h == IntPtr.Zero || h == _main || h == _ignore || !FillMatcher.TitleMatches(_title, Native.TitleOf(h)))
+            {
+                // not in front: behind AutoCAD's window, or another program has the foreground. The replay lists the windows; the dialog is brought to the front, as a person would
+                h = FindHidden?.Invoke() ?? IntPtr.Zero;
+                if (h != IntPtr.Zero && h != _main && FillMatcher.TitleMatches(_title, Native.TitleOf(h))) { Log.Info($"dialog autofill: \"{Native.TitleOf(h)}\" was not in front"); Native.MoveOntoScreen(h); Native.Front(h); }
+                else h = IntPtr.Zero;
+            }
+            if (h != IntPtr.Zero) { _dlg = h; }
             else { if (now - _started > FindTimeout) GiveUp("could not find the dialog window"); return; }
         }
         if (!Native.Exists(_dlg))

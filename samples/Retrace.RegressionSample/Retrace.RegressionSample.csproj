@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <PlatformTarget>x64</PlatformTarget>
+    <Platforms>x64</Platforms>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <UseWPF>true</UseWPF>
+    <UseWindowsForms>true</UseWindowsForms>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <LangVersion>latest</LangVersion>
+    <AssemblyName>Retrace.RegressionSample</AssemblyName>
+    <RootNamespace>Retrace.RegressionSample</RootNamespace>
+    <Version>0.1.0</Version>
+  </PropertyGroup>
+  <ItemGroup>
+    <Using Include="System.IO" />
+    <PackageReference Include="AutoCAD.NET" Version="25.1.0" ExcludeAssets="runtime" />
+    <!-- Private=false: Retrace.dll is not copied beside this dll; AutoCAD loads it from Retrace.bundle. In your own add-in: <Reference Include="Retrace"><HintPath>...\Retrace.bundle\Contents\2026\Retrace.dll</HintPath><Private>false</Private></Reference> -->
+    <ProjectReference Include="..\..\src\Retrace\Retrace.csproj" SetTargetFramework="TargetFramework=net8.0-windows" Private="false" ExcludeAssets="runtime;build;native;contentFiles" />
+    <None Include="recordings\**" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

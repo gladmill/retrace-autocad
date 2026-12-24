@@ -1,0 +1,8 @@
+{"t":1000,"n":1,"type":"ribbon","id":"RSASK","text":"RSASK","tab":"Bad UI","panel":"Commands","activeTab":"Bad UI"}
+{"t":1100,"n":2,"type":"cmd_start","command":"RSASK","origin":"ribbon"}
+{"t":1300,"n":3,"type":"modal_enter","title":"Parts","windowClass":"#32770","main":false}
+{"t":2400,"n":4,"type":"dialog_click","for":3,"button":"Yes","id":6,"index":1,"fields":[]}
+{"t":2500,"n":5,"type":"dialog_values","for":3,"title":"Parts","source":"win32","closedWith":"click","button":"Yes","fields":[],"read":0,"statics":[{"id":65535,"text":"Overwrite the part?"}]}
+{"t":2510,"n":6,"type":"modal_leave"}
+{"t":3000,"n":7,"type":"cmd_end","command":"RSASK"}
+{"t":4000,"n":8,"type":"mark","note":"after ask"}

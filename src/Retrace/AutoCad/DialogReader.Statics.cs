@@ -7,14 +7,14 @@ static partial class DialogReader
 {
     /// <summary>The static texts of <paramref name="window"/> as they are now: its visible Static controls and read-only edit boxes (never a password box), in window order
     /// (<see cref="DialogStatics"/> cuts and caps them). A pass of its own over the child windows, never the fields. Never throws.</summary>
-    internal static List<DialogStatic> ReadStatics(IntPtr window, bool hiddenToo = false)
+    internal static List<DialogStatic> ReadStatics(IntPtr window, bool hiddenToo = false, int maxText = DialogStatics.MaxTextLength)
     {
         try
         {
             if (WpfDialogs.IsWindow(window)) return WpfPalette.ScanHost(window, hiddenToo).ReadParts().Statics;   // a WPF window has no child windows: its texts come from its visual tree
             var handles = new List<IntPtr>();
             EnumChildWindows(window, (h, _) => { handles.Add(h); return true; }, IntPtr.Zero);
-            return DialogStatics.Build(StaticTexts(window, handles, hiddenToo));
+            return DialogStatics.Build(StaticTexts(window, handles, hiddenToo), maxText: maxText);
         }
         catch (Exception ex) { Log.Error("dialog statics", ex); return new List<DialogStatic>(); }
     }

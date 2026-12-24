@@ -142,16 +142,17 @@ public sealed class SuiteResult
     public bool AddMissing(IReadOnlyList<string> recordings, string? inFlight, bool inFlightRan)
     {
         var added = false;
-        bool Has(string r) => Tests.Any(t => string.Equals(t.Recording, r, StringComparison.OrdinalIgnoreCase));
-        if (!string.IsNullOrEmpty(inFlight) && !Has(inFlight))
+        bool Has(string r, int times = 1) => Tests.Count(t => string.Equals(t.Recording, r, StringComparison.OrdinalIgnoreCase)) >= times;   // two regression tests can share one recording
+        int UpTo(string r, int count) => recordings.Take(count).Count(x => string.Equals(x, r, StringComparison.OrdinalIgnoreCase));
+        if (!string.IsNullOrEmpty(inFlight) && !Has(inFlight, Math.Max(1, UpTo(inFlight, Tests.Count + 1))))
         {
             var t = SuiteTest.Skipped(inFlight, inFlightRan ? "the suite ended while this test ran" : "the suite ended before this test started");
             if (inFlightRan) t.Verdict = ReplayResult.Incomplete;
             Tests.Add(t);
             added = true;
         }
-        foreach (var r in recordings)
-            if (!Has(r)) { Tests.Add(SuiteTest.Skipped(r, "the suite stopped before this test")); added = true; }
+        for (var i = 0; i < recordings.Count; i++)
+            if (recordings[i] is var r && !Has(r, UpTo(r, i + 1))) { Tests.Add(SuiteTest.Skipped(r, "the suite stopped before this test")); added = true; }
         if (added && StopReason.Length == 0) StopReason = "the suite ended before every test ran";
         return added;
     }

@@ -24,7 +24,7 @@ public enum ReplayMode { Auto, Step }
 /// The run ends with a result file (ReplayResult). In Auto mode a step that needs a person (a dialog) ends the run with
 /// INCOMPLETE instead of waiting forever; a failed or unknown command or an exception ends it with ERROR.
 /// </summary>
-sealed class Replayer
+sealed partial class Replayer
 {
     public static Replayer? Current { get; private set; }
 
@@ -82,6 +82,7 @@ sealed class Replayer
     ChainDelivery? _clickDelivery; Step? _clickDeliveryStep; bool _clickDeliveryPausing; string? _clickUnsafe;   // a chain click with no dialog step after it: its answers are typed as the script asks
     int _modalsSeen;
     int _modalsAtStepStart;
+    int _alertsAtStepStart;              // regression test: message boxes answered before this step
     bool _pendingStart;
     Step? _clicked; int _clickedIndex;   // the ribbon step whose live item was just invoked (and its 1-based index): if no command starts within 2 s, its macro is typed instead
     DateTime _notBefore = DateTime.MinValue, _sentAt, _stepShownAt;
@@ -92,7 +93,7 @@ sealed class Replayer
     readonly DialogWait _dialog = new();
     bool _announced, _cancelSent;
     DateTime _doneAt = DateTime.MinValue;
-    readonly bool _autoFillOn;      // setting autoFillDialogs, read once at the start (interactive only)
+    bool _autoFillOn => _interactive && (_cfg.AutoFillDialogs || _test != null);   // setting autoFillDialogs (interactive only); a regression test has nobody who could do it
     DialogAutoFiller? _fill;        // fills the current dialog; null = not tried / not applicable
     StepDialogGuide? _stepGuide;    // RETRACESTEP: the live checklist of the recorded dialog that is open (reads only); null = none open
     string _guideShown = "";        // what the window shows for it now (the window is redrawn only when this changes)
@@ -128,7 +129,6 @@ sealed class Replayer
     {
         _sdi = single;
         _steps = steps; _mode = mode; _doc = doc; _sessionPath = sessionPath; _interactive = interactive;
-        _autoFillOn = interactive && _cfg.AutoFillDialogs;
         _timer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(200) };
         _timer.Tick += (_, _) =>
         {
@@ -184,13 +184,13 @@ sealed class Replayer
     }
 
     /// <summary>Stops a running replay (timer, event handlers, panel). Used when the plugin is shut down.</summary>
-    public static void StopCurrent()
+    public static void StopCurrent(string why = "stopped (core shutdown)")
     {
         var c = Current; if (c == null) return;
         c._alert = false;
         if (c._tdoc != null) c._tdoc.StopRequested = true;
         if (c._suite != null) c._suite.StopRequested = true;
-        c.Finish(false, false, "stopped (core shutdown)");
+        c.Finish(false, false, why);
     }
 
     /// <summary>Starts a replay in the active drawing (call from the RETRACEREPLAY command). <paramref name="initial"/> is the session's
@@ -256,6 +256,7 @@ sealed class Replayer
         if (RecordZoomRules.DifferenceNote(RecordZoomRules.FromHeader(events ?? Array.Empty<System.Text.Json.JsonElement>()), _cfg.RecordZoom) is { } rzNote) { _warnings.Add(rzNote); Log.Info(rzNote); }
         if (SdiGuard.DifferenceNote(SdiGuard.FromHeader(events ?? Array.Empty<System.Text.Json.JsonElement>()), _result.Sdi ?? 0) is { } sdiNote) { _warnings.Add(sdiNote); Log.Info(sdiNote); }
         Hook(_doc);
+        BeginTest();
         AcApp.DocumentManager.DocumentToBeDestroyed += OnDocGone;
         AcApp.DocumentManager.DocumentCreated += OnDocCreated;
         if (_tdoc != null)
@@ -296,6 +297,7 @@ sealed class Replayer
         d.LispWillStart += OnLispStart;
         d.LispEnded += OnLispEnd;
         d.LispCancelled += OnLispEnd;
+        d.LispCancelled += OnLispCancelled;
         HookPrompts(d.Editor);
     }
 
@@ -326,6 +328,7 @@ sealed class Replayer
         d.LispWillStart -= OnLispStart;
         d.LispEnded -= OnLispEnd;
         d.LispCancelled -= OnLispEnd;
+        d.LispCancelled -= OnLispCancelled;
         foreach (var u in _promptUnhook) { try { u(); } catch { } }
         _promptUnhook.Clear();
     }
@@ -568,9 +571,11 @@ sealed class Replayer
         }
         CursorBack();
         _timer.Stop();
+        if (completed && !errored) _test?.CheckEnd();
         _rz.Clear();
         _stepGuide?.Stop(); _stepGuide = null;   // its message hook goes away
-        if (completed && !errored) BasicCheck();   // the end of the test: the drawing is counted before anything is put back or closed
+        if (completed && !errored && _test?.Test.Compares != false) BasicCheck();   // the end of the test: the drawing is counted before anything is put back or closed
+        _test?.End(completed && !errored);
         if (!_userStopped && !needsPerson) Log.Safe("Replay post-test zoom", PostTestZoom);   // a no-op when it already ran; any verdict, if the drawing is quiet
         Log.Safe("Replay restore view", () => HandOffView(cancel: _userStopped || errored));
         Log.Safe("Replay SDI end", () =>
@@ -598,11 +603,13 @@ sealed class Replayer
             _result.FinishedUtc = DateTime.UtcNow.ToString("o");
             _result.StepsRun = Math.Min(_i, _steps.Count);
             var failedSteps = _result.Steps.Count(x => x.Status == "failed");
-            _result.Verdict = ReplayResult.ComputeVerdict(completed, errored, _result.Checkpoints, failedSteps, _result.BasicCheck);
+            _result.Verdict = ReplayResult.ComputeVerdict(completed, errored, _result.Checkpoints, failedSteps, _result.BasicCheck, _test?.Checks);
+            _result.Checks = _test?.Checks;
             var notes = new List<string>();
             foreach (var f in _result.Steps.Where(x => x.Status == "failed")) notes.Add($"step {f.Index} failed: {f.Message}");
+            foreach (var c in _result.Checks?.Where(c => !c.Pass) ?? []) notes.Add(c.Line());
             if (!completed || errored) notes.Add(message);
-            if (completed && !errored && _result.Checkpoints.Count == 0)
+            if (completed && !errored && _result.Checkpoints.Count == 0 && _result.Checks is not { Count: > 0 })
                 notes.Add(_result.BasicCheck?.Pass == true ? "the session has no checkpoints (no checkpoint was marked); the verdict comes from the basic check" : "the session has no checkpoints (no checkpoint was marked), nothing was verified");
             foreach (var c in _result.Checkpoints.Where(c => c.Pass == null))
                 notes.Add(c.ModelSpaceChecked == false ? $"checkpoint {c.Index} verified nothing (the model-space check is off)" : $"checkpoint {c.Index} has no stored state (older test)");
@@ -643,6 +650,14 @@ sealed class Replayer
     void OnLeaveModal(object? s, EventArgs e)
     {
         if (_modalDepth > 0) _modalDepth--;
+        if (_modalDepth == 0 && _test is { } t && t.Pressed != IntPtr.Zero)
+        {
+            // a message box the test's rules answered: not the dialog the recording has next, which is still to come
+            _modal.NotADialog(); _modal.Left(DateTime.Now);
+            _dialog.WaitAgain(DateTime.Now); _fill = null; _fillTried = false;
+            Log.Info("replay: modal left, depth 0 (a message box answered by a rule)");
+            return;
+        }
         // a recording from before the recorder told windowless states apart: a short modal state may have been the dialog, over between two ticks
         var quick = _steps.Skip(Math.Max(0, _i)).FirstOrDefault(x => x.Kind == "dialog") is { WindowMarked: false };
         var (countedNow, wasDialog) = _modal.Left(DateTime.Now, quick);
@@ -761,10 +776,11 @@ sealed class Replayer
         // AutoCAD's security prompt (an untrusted dll or LISP file is being loaded) is a decision for a person, never a test step:
         // stop at once with what to do, in both modes, and leave the prompt open for the person to answer.
         if (Native.OpenSecurityPrompt() is { } prompt) { StopAtSecurityPrompt(prompt); return; }
+        if (_test != null && TickAlert()) return;   // before the timeout: a box that is open is the reason a step does not end
         if (_suite != null && CheckStepTimeout()) return;
         // interactive: a dialog opened while the next step is not a dialog step (an older recording planned a click's script chain as steps): skip the steps the open dialog's chain ran
         if (_interactive && !_dialog.Active && _modalDepth > 0 && _i > 0 && _i < _steps.Count && _steps[_i].Kind != "dialog" && _steps[_i - 1].Kind == "ribbon"   // cheap checks first: no Win32 call otherwise
-            && Native.ForegroundOfThisProcess() is var openDlg && openDlg != IntPtr.Zero && openDlg != AcApp.MainWindow.Handle && openDlg != _win.Handle
+            && OpenDialog() is var openDlg && openDlg != IntPtr.Zero
             && ReplayRules.DialogAfterChain(_steps, _i, Native.TitleOf(openDlg), Native.ClassOf(openDlg), Native.TitleOf(AcApp.MainWindow.Handle)) is { } dialogAt)
         {
             Log.Info($"replay: dialog \"{Native.TitleOf(openDlg)}\" is open while step {_i + 1} is next; steps {_i + 1}-{dialogAt} were run by the click's script chain: skipping to the dialog");
@@ -799,7 +815,8 @@ sealed class Replayer
         if (PaletteFill.TakePressFailure() is { } pressFailed)
         {
             // a click the queue refused (a toolbar button that is not the recorded one): the same end as a button that is not found, needs a person; any other late failure is an error as before
-            if (PaletteFill.TakeFailureNeedsPerson() && _i > 0 && _i - 1 < _steps.Count) StopForPerson("palette", _steps[_i - 1].Title, pressFailed, $"needs a person: palette ({pressFailed})", step: _i - 1);
+            if (_test != null && _i > 0 && _i - 1 < _steps.Count && _steps[_i - 1].Kind == "ribbon") { PaletteFill.TakeFailureNeedsPerson(); FailStep(_i - 1, pressFailed); }   // RibbonClicks.Mouse
+            else if (PaletteFill.TakeFailureNeedsPerson() && _i > 0 && _i - 1 < _steps.Count) StopForPerson("palette", _steps[_i - 1].Title, pressFailed, $"needs a person: palette ({pressFailed})", step: _i - 1);
             else Finish(false, true, pressFailed);
             return;
         }
@@ -818,7 +835,7 @@ sealed class Replayer
                 // press: AutoCAD Electrical's "Updating..." while a native palette switches projects) up to two minutes
                 if (_modalSince == DateTime.MinValue) _modalSince = DateTime.Now;
                 var waited = (DateTime.Now - _modalSince).TotalSeconds;
-                if (waited > 2 && (waited > 120 || !Native.IsProgressWindow(Native.ForegroundOfThisProcess())))
+                if (waited > 2 && (waited > 120 || !Native.IsProgressWindow(OpenDialog())))
                 {
                     if (_suite != null) { StopAtUnexpectedDialog(); return; }
                     var title = _steps.Skip(Math.Max(0, _i - 1)).FirstOrDefault(x => x.Kind == "dialog")?.DialogTitle;
@@ -837,6 +854,7 @@ sealed class Replayer
         if (!Settled()) return;
         RestoreView();   // the step is done: the person's view comes back
         RecordZoomNow();   // setting recordZoom: after the command that made objects, before this step's picture and the next step
+        if (!TellTest()) return;   // regression test: its code hears of the step that has just ended
         if (_i >= _steps.Count) { if (_i > 0) NoteZoomSeed(); PostTestZoom(); }   // setting postTestZoom: before the end-of-test pictures (Tdoc's last picture is taken next)
         if (_evidence != null && !_evidence.AfterPrevious(_i, DateTime.Now)) return;   // evidence run: the step before has run and settled: its picture
         if (_tdoc != null && !_tdoc.AfterCommand(_i, DateTime.Now)) return;   // Tdoc: a command's last answers (after its dialog) have run: their picture
@@ -855,7 +873,7 @@ sealed class Replayer
         _clock?.Begin(_i + 1, DateTime.Now);   // suite: this step runs from now (it is sent next) until the next one starts
         if (!_shown)
         {
-            _shown = true; _stepShownAt = DateTime.Now; _modalsAtStepStart = _modalsSeen; _modalsCountedAtStepStart = _modal.Counted; _userNext = false;
+            _shown = true; _stepShownAt = DateTime.Now; _modalsAtStepStart = _modalsSeen; _modalsCountedAtStepStart = _modal.Counted; _alertsAtStepStart = _test?.Alerts ?? 0; _userNext = false;
             _win.Show($"Step {_i + 1}/{_steps.Count}", Describe(s) + DialogFollows(s), _mode == ReplayMode.Step);
             Say($"\n[replay {_i + 1}/{_steps.Count}] {s.Title}\n");
         }
@@ -883,18 +901,25 @@ sealed class Replayer
         if (_notBefore < DateTime.Now.AddMilliseconds(400)) _notBefore = DateTime.Now.AddMilliseconds(400);
     }
 
-    /// <summary>The title of the dialog in front now; "" when it is AutoCAD's own window or there is none.</summary>
-    static string ForegroundDialogTitle()
+    /// <summary>The dialog that is open: the window of this process in front when it can be the dialog, else the topmost one that opened since the modal state began, wherever it is (a box behind AutoCAD's window, or
+    /// another program in front). Zero when there is none.</summary>
+    IntPtr OpenDialog()
     {
-        var fg = Native.ForegroundOfThisProcess();
-        return fg != IntPtr.Zero && fg != AcApp.MainWindow.Handle ? (Native.TitleOf(fg) ?? "").Trim() : "";
+        var main = AcApp.MainWindow.Handle;
+        var front = Native.ForegroundOfThisProcess();
+        if (front == main || front == _win.Handle || ModalAbove.IsRetraceWindow(front)) front = IntPtr.Zero;
+        if (_modalDepth <= 0 || (front != IntPtr.Zero && _modal.Before?.Contains(front.ToInt64()) != true)) return front;
+        return Native.DialogWindow(main, _win.Handle, _modal.Before) is var hidden && hidden != IntPtr.Zero ? hidden : front;
     }
+
+    /// <summary>The title of the open dialog (<see cref="OpenDialog"/>); "" when there is none.</summary>
+    string OpenDialogTitle() => OpenDialog() is var h && h != IntPtr.Zero ? (Native.TitleOf(h) ?? "").Trim() : "";
 
     /// <summary>Suite run: a dialog nothing in the recording opens is showing. The step that was sent (the last one started) gets the needs-person
     /// status on its own result line and the dialog's real title goes in the message.</summary>
     void StopAtUnexpectedDialog()
     {
-        var title = ForegroundDialogTitle();
+        var title = OpenDialogTitle();
         var shown = title.Length == 0 ? "(untitled)" : title;
         if (_i == 0)
         {
@@ -977,7 +1002,7 @@ sealed class Replayer
                 if (_suite != null)
                 {
                     // unattended: nobody is there to fill it in
-                    var actual = ForegroundDialogTitle();
+                    var actual = OpenDialogTitle();
                     var recorded = string.IsNullOrWhiteSpace(step.DialogTitle) ? "" : step.DialogTitle.Trim();
                     var title = actual.Length == 0 ? (recorded.Length == 0 ? "(untitled)" : recorded)
                         : recorded.Length > 0 && !string.Equals(actual, recorded, StringComparison.OrdinalIgnoreCase) ? $"{actual} (expected: {recorded})" : actual;
@@ -996,7 +1021,7 @@ sealed class Replayer
         // a chain: where the recording has input a person gave (after this dialog opened, until the next one opened), the script the click started asks for it now
         if (d.Phase == DialogWaitPhase.Done && _chainStep != null && (_modalDepth == 0 || ModalWithoutWindow()) && _chainPausedFor != _i)
         {
-            var due = ReplayRules.ChainAnswersAfter(_chainStep.Answers, _steps, _i);
+            var due = ReplayRules.ChainAnswersAfter(_test == null ? _chainStep.Answers : _chainStep.Answers.Where(a => a.Input != false).ToList(), _steps, _i);
             if (_deliveryFor != _i)
             {
                 // the first look after this dialog: type what the command asks for next, or say why it cannot be typed
@@ -1088,7 +1113,7 @@ sealed class Replayer
         if (!chained && ((_modalDepth > 0 && !ModalWithoutWindow()) || !Settled())) { NoteChainWait(); return; }   // Done: wait until the command that owned the dialog has finished (a cancel arrives as an event first)
         // the next dialog opened before the answers recorded after this one could be typed (a person closed this one while the command went on to the next): say so, do not drop them silently
         string? droppedNote = null;
-        if (chained && _chainStep != null && _chainPausedFor != _i && ReplayRules.ChainAnswersAfter(_chainStep.Answers, _steps, _i).Count > 0)
+        if (chained && _chainStep != null && _chainPausedFor != _i && ReplayRules.ChainAnswersAfter(_test == null ? _chainStep.Answers : _chainStep.Answers.Where(a => a.Input != false).ToList(), _steps, _i).Count > 0)
         {
             droppedNote = $"input a person gave after \"{_steps[_i].DialogTitle}\" were not typed: \"{_steps[_i + 1].DialogTitle}\" opened first";
             Say($"\n  WARNING: {droppedNote}\n");
@@ -1126,8 +1151,8 @@ sealed class Replayer
     bool NextDialogOpen()
     {
         if (_modalDepth <= 0 || _i + 1 >= _steps.Count) return false;
-        var open = Native.ForegroundOfThisProcess();
-        return open != IntPtr.Zero && open != AcApp.MainWindow.Handle && open != _win.Handle && DialogChain.IsNext(_modalDepth, _steps[_i + 1], Native.TitleOf(open));
+        var open = OpenDialog();
+        return open != IntPtr.Zero && DialogChain.IsNext(_modalDepth, _steps[_i + 1], Native.TitleOf(open));
     }
 
     /// <summary>"A dialog opens: X. Fill it in and confirm (see s.md, step N), then close it with OK." Step N is read from the script the engine wrote.</summary>
@@ -1153,6 +1178,7 @@ sealed class Replayer
         return new DialogAutoFiller(mode, step, main, ignore: _win.Handle)
         {
             Report = Say,
+            FindHidden = OpenDialog,
             BeforeClose = tdoc != null ? shot => tdoc.DialogReady(at, shot, DateTime.Now)   // Tdoc: the picture of the filled dialog comes before OK
                 : evidence != null ? shot => evidence.DialogReady(at, shot.Dialog, DateTime.Now)   // evidence: the same moment
                 : null,
@@ -1423,7 +1449,9 @@ sealed class Replayer
                 ActivateTab(s.Tab);
                 break;
             case "mark":
-                Checkpoint(s);
+                if (_test?.Test.Compares != false) Checkpoint(s);
+                if (_test is { } t) t.Call($"OnCheckpoint \"{s.Note}\"", c => t.Test.OnCheckpoint(c, s.Note ?? ""));
+                if (!_running) return false;   // it called RegressionRunner.Stop
                 break;
             case "dialog":
                 Say($"\n  Dialog \"{s.DialogTitle}\": fill it in by hand.\n");
@@ -1715,6 +1743,7 @@ sealed class Replayer
             else _clickDelivery = new ChainDelivery(afterClick, DateTime.Now);
         }
         _chainPausedFor = _chainWaitFor = -1; _chainPausing = false; _delivery = null; _deliveryFor = -1;
+        if (_test != null && s.Kind == "ribbon") { if (!RunButton(s, out var done)) return false; if (done) return true; }
         // RETRACEREPLAY (Step / Auto) has no person confirming dialogs, so answers given after a chain's dialog cannot be typed: stop before the click and name them (as it does for a dialog step)
         if (!_interactive && ReplayRules.ChainAnswersNeedPerson(s, _i + 1 < _steps.Count && _steps[_i + 1].Kind == "dialog") is { } lost)
         {
@@ -1803,7 +1832,7 @@ sealed class Replayer
         var why = "it has not opened the next dialog, or is waiting for an answer";
         if (_modalDepth > 0)
         {
-            var open = Native.ForegroundOfThisProcess();
+            var open = OpenDialog();
             var openTitle = open != IntPtr.Zero ? Native.TitleOf(open) : "";
             var expected = _i + 1 < _steps.Count && _steps[_i + 1].Kind == "dialog" ? _steps[_i + 1].DialogTitle : null;
             why = expected != null ? $"a window '{openTitle}' is open, expected '{expected}'" : $"a window '{openTitle}' is open";
@@ -1820,7 +1849,7 @@ sealed class Replayer
     /// <summary>Types a step's text. SendStringToExecute: queued, runs as typed input when AutoCAD is next quiescent; "\n" is Enter.</summary>
     void Type(Step s, string text)
     {
-        if (s.Kind == "ribbon") ActivateTab(s.Tab);
+        if (s.Kind == "ribbon") ActivateTab(s.ActiveTab, s.Tab);
         NoteSent(s.Command);
         SendTracked(text);
         _pendingStart = true; _sentAt = DateTime.Now;
@@ -1847,7 +1876,7 @@ sealed class Replayer
             {
                 var parameter = ci.CommandParameter is string m ? $"macro '{m}'" : ci.CommandParameter?.GetType().FullName ?? "none";
                 Log.Info($"replay click: {s.ItemId} is a {ci.GetType().Name}, handler {handler.GetType().FullName}, parameter {parameter}, tag {ci.Tag?.GetType().Name ?? "none"}");
-                ActivateTab(s.Tab);
+                ActivateTab(s.ActiveTab, s.Tab);
                 handler.Execute(ci);
                 return true;
             }
@@ -1867,6 +1896,13 @@ sealed class Replayer
         // its LISP is still running (it runs commands later), or AutoCAD says AutoLISP / a script is active: something started
         // a chain click's LISP and script run for a while: while one that started after the click is active, nothing is typed (another click does not wait: nothing it started can be told from what ran before)
         if (s.ChainClick && (_lispRunning > 0 || ReplayRules.NewScriptBits(Ask.ActiveBits(), _clickBits) != 0)) { Log.Info($"replay click: {s.ItemId} started no command within 2 s but its LISP or script is running; nothing typed"); return false; }
+        if (_test != null)
+        {
+            // a regression test runs the button itself: one that does nothing is a failure, not a reason to type its macro
+            if (s.Command == null || _test.Alerts > _alertsAtStepStart) return false;
+            FailStep(_clickedIndex - 1, $"the ribbon button {s.ItemId} started no command within 2 s ({s.Command} in the recording)");
+            return true;
+        }
         // a chain click has no command of its own: it types its macro, else (blank macro) its LISP form
         var formName = !s.ChainClick ? "macro" : !string.IsNullOrWhiteSpace(s.Macro) ? "macro" : !string.IsNullOrWhiteSpace(s.Lisp) ? "LISP form" : null;
         if (s.Command == null && !(s.ChainClick && formName != null)) { Log.Info($"replay click: {s.ItemId} started no command within 2 s; its recording has none either, nothing typed"); return false; }
@@ -1890,6 +1926,10 @@ sealed class Replayer
         Type(s, text);
         return true;
     }
+
+    /// <summary>The tab that was showing at the recorded click; when the ribbon does not show it any more, the button's own.</summary>
+    static void ActivateTab(string? showing, string? own) =>
+        ActivateTab(showing != null && ComponentManager.Ribbon?.Tabs.Any(t => (t.Title == showing || t.Name == showing) && t.IsVisible) == true ? showing : own);
 
     internal static void ActivateTab(string? title)
     {

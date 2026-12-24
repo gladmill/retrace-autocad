@@ -1,0 +1,7 @@
+{"t":1000,"n":1,"type":"ribbon","id":"RSTWICE","text":"RSTWICE","tab":"Bad UI","panel":"Commands","activeTab":"Bad UI"}
+{"t":1100,"n":2,"type":"cmd_start","command":"RSTWICE","origin":"ribbon"}
+{"t":1300,"n":3,"type":"modal_enter","title":"AutoCAD Message","windowClass":"#32770","main":false}
+{"t":2500,"n":5,"type":"dialog_values","for":3,"title":"AutoCAD Message","source":"win32","closedWith":"ok","fields":[],"read":0,"statics":[{"id":65535,"text":"Part 2 not found"}]}
+{"t":2510,"n":6,"type":"modal_leave"}
+{"t":3000,"n":7,"type":"cmd_end","command":"RSTWICE"}
+{"t":4000,"n":8,"type":"mark","note":"after ask"}

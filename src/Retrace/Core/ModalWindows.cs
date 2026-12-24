@@ -95,6 +95,9 @@ public sealed class ModalState
         return true;
     }
 
+    /// <summary>The window of the current state was a message box the replay answered on its own account: the state is no dialog of the recording.</summary>
+    public void NotADialog() { if (_counted) { _counted = false; Counted--; } _seen = false; }
+
     /// <summary>One level closed. <c>CountedNow</c>: the last level closed and this state counts as a dialog that <see cref="Observe"/> did not report (<paramref name="quickCounts"/>, and it was over before a tick saw its
     /// window). <c>WasDialog</c>: the last level closed and the state was a dialog.</summary>
     public (bool CountedNow, bool WasDialog) Left(DateTime now, bool quickCounts = false)

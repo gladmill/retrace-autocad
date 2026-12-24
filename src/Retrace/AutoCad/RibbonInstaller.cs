@@ -360,7 +360,9 @@ public static class RibbonInstaller
 
     static RibbonButton MakeQatButton(string id = QatRules.ButtonId)
     {
-        if (id == QatRules.MarkButtonId) return MakeMarkButton();
+        if (id == QatRules.RecordButtonId) return MakePlainQatButton(id, "Retrace start", "record", QatRules.RecordTip, new RecordQatHandler(start: true));
+        if (id == QatRules.StopButtonId) return MakePlainQatButton(id, "Retrace stop", "stop", QatRules.StopTip, new RecordQatHandler(start: false));
+        if (id == QatRules.MarkButtonId) return MakePlainQatButton(id, "Retrace checkpoint", "check", QatRules.MarkTip, new MarkQatHandler());
         var b = new RibbonButton();
         b.Id = QatRules.ButtonId;
         b.Name = "Retrace tab";
@@ -378,21 +380,21 @@ public static class RibbonInstaller
         return b;
     }
 
-    /// <summary>The checkpoint button: the flag icon of the ribbon's Checkpoint button; a click only sets a flag (<see cref="MarkClicked"/>) and the checkpoint is taken at the next Idle, so no command is cancelled.</summary>
-    static RibbonButton MakeMarkButton()
+    /// <summary>A button with an icon and a fixed tooltip. The checkpoint button's click only sets a flag (<see cref="MarkClicked"/>) and the checkpoint is taken at the next Idle, so no command is cancelled.</summary>
+    static RibbonButton MakePlainQatButton(string id, string name, string icon, string tip, System.Windows.Input.ICommand handler)
     {
         var b = new RibbonButton();
-        b.Id = QatRules.MarkButtonId;
-        b.Name = "Retrace checkpoint";
-        b.Text = "Retrace checkpoint";
+        b.Id = id;
+        b.Name = name;
+        b.Text = name;
         b.ShowText = false;
         b.ShowImage = true;
         b.Size = RibbonItemSize.Standard;
-        b.Image = RibbonIcons.Make("flag", 16);
-        b.LargeImage = RibbonIcons.Make("flag", 32);
-        b.ToolTip = QatRules.MarkTip;
-        b.Description = QatRules.MarkTip;
-        b.CommandHandler = new MarkQatHandler();
+        b.Image = RibbonIcons.Make(icon, 16);
+        b.LargeImage = RibbonIcons.Make(icon, 32);
+        b.ToolTip = tip;
+        b.Description = tip;
+        b.CommandHandler = handler;
         return b;
     }
 
@@ -403,7 +405,7 @@ public static class RibbonInstaller
         catch (System.Exception) { return !_state.WantHidden; }
     }
 
-    /// <summary>The check: exactly one of each of the two Retrace buttons on the Quick Access Toolbar. A missing one is added; extras of one are cut back to one. Runs from the 30 s timer and, once, from Idle at the first moment the toolbar exists and after a
+    /// <summary>The check: exactly one of each of the Retrace buttons (<see cref="QatRules.Buttons"/>) on the Quick Access Toolbar. A missing one is added; extras of one are cut back to one. Runs from the 30 s timer and, once, from Idle at the first moment the toolbar exists and after a
     /// rebuilt ribbon. Not while a ribbon capture or a replay runs (the next check does it). One log line per add, one per distinct failure; a toolbar that drops the button every time is held off by <see cref="QatGuard"/>. Never throws.</summary>
     static void QatCheck(string addedLine)
     {

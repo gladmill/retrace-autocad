@@ -56,6 +56,36 @@ public sealed class MarkQatHandler : System.Windows.Input.ICommand
     }
 }
 
+/// <summary>The Quick Access Toolbar's start and stop buttons: the command of the tab's Record / Stop button, unless <see cref="RecordClick"/> says otherwise. Their ids start with RETRACE, so a recording sees no click on them.</summary>
+public sealed class RecordQatHandler : System.Windows.Input.ICommand
+{
+    readonly bool _start;
+    public RecordQatHandler(bool start) => _start = start;
+
+    public bool CanExecute(object? parameter) => true;
+
+    public event EventHandler? CanExecuteChanged { add { } remove { } }
+
+    public void Execute(object? parameter)
+    {
+        try
+        {
+            Recorder.Instance.DisownInput();   // the click answers no prompt
+            switch (RecordClick.Decide(_start, Replayer.Current != null || TestQueue.Active != null || Commands.TestPending, Recorder.Instance.IsRecording))
+            {
+                case RecordClickAction.Nothing: Log.Info(QatRules.RecordReplayLine); break;   // nothing on the command line, which a replay reads
+                case RecordClickAction.PrintAlreadyRecording: Commands.Print(QatRules.AlreadyRecordingLine); break;
+                case RecordClickAction.PrintNotRecording: Commands.Print(QatRules.NotRecordingLine); break;
+                case RecordClickAction.Run:
+                    RibbonCommandHandler.Run(_start ? "RETRACERECORD" : "RETRACESTOP", _start ? "^C^C_RETRACERECORD " : "^C^C_RETRACESTOP ");
+                    Autodesk.AutoCAD.Internal.Utils.SetFocusToDwgView();   // the click leaves the keyboard with the toolbar: the test name typed next would go nowhere
+                    break;
+            }
+        }
+        catch (System.Exception ex) { Log.Error(_start ? "start button click" : "stop button click", ex); }
+    }
+}
+
 /// <summary>The Prompts toggle click: flips promptStyle, saves settings.json and shows the new state.</summary>
 public sealed class PromptToggleHandler : System.Windows.Input.ICommand
 {

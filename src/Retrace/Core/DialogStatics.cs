@@ -18,8 +18,8 @@ public static class DialogStatics
     public const int MaxCount = 100;
 
     /// <summary>The statics from the texts of the window's static and read-only edit controls, in window order: mnemonic ampersands taken out
-    /// (<c>&amp;&amp;</c> stays one <c>&amp;</c>; not with <paramref name="stripMnemonics"/> false, which WPF texts use: there "&amp;" is literal), empty texts left out, each text cut at <see cref="MaxTextLength"/>, at most <see cref="MaxCount"/>.</summary>
-    public static List<DialogStatic> Build(IEnumerable<(int Id, string? Text)> texts, bool stripMnemonics = true)
+    /// (<c>&amp;&amp;</c> stays one <c>&amp;</c>; not with <paramref name="stripMnemonics"/> false, which WPF texts use: there "&amp;" is literal), empty texts left out, each text cut at <paramref name="maxText"/>, at most <see cref="MaxCount"/>.</summary>
+    public static List<DialogStatic> Build(IEnumerable<(int Id, string? Text)> texts, bool stripMnemonics = true, int maxText = MaxTextLength)
     {
         var list = new List<DialogStatic>();
         foreach (var (id, raw) in texts)
@@ -27,7 +27,7 @@ public static class DialogStatics
             if (list.Count >= MaxCount) break;
             var t = (stripMnemonics ? StripMnemonics(raw) : raw ?? "").Trim();
             if (t.Length == 0) continue;
-            list.Add(new DialogStatic(id, t.Length <= MaxTextLength ? t : t[..MaxTextLength]));
+            list.Add(new DialogStatic(id, t.Length <= maxText ? t : t[..maxText]));
         }
         return list;
     }

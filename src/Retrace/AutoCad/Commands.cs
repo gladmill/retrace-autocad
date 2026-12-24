@@ -83,6 +83,8 @@ public sealed partial class Commands
         var ed = Ed;
         try
         {
+            // a checkpoint asked for during a command that this Stop cancelled is taken first: it was promised, and its own moment (after the command's end) would come too late
+            if (Recorder.Instance is { IsRecording: true, MarkPending: true }) MarkCore(ask: false);
             var r = Recorder.Instance.Stop();
             ed?.WriteMessage(r == null ? "\nNot recording.\n" : $"\nRetrace recording stopped: {r.Value.Events} events, {r.Value.Ms / 1000.0:0.#} s\n  {r.Value.Path}\n");
             if (r != null) BuildScript(r.Value.Path, openWhenDone: false, reviewWhenDone: StopReview.ShouldOpenWindow(scripted || Ask.ScriptKnown(), RetraceSettings.Load().ReviewCheckpoints));

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Runs on your Mac or Linux box: builds the test add-ins (samples/Retrace.Samples, samples/Retrace.PartsFinder) and installs them on the VM
+# Runs on your Mac or Linux box: builds the test add-ins (samples/Retrace.Samples, samples/Retrace.PartsFinder, samples/Retrace.RegressionSample) and installs them on the VM
 # as their own bundle, %APPDATA%\Autodesk\ApplicationPlugins\Retrace.Samples.bundle, which AutoCAD loads at every start (so their ribbon
 # tabs "Retrace Samples" and "Parts" are always there). A separate bundle because a Retrace build or install rewrites Retrace.bundle.
 # AutoCAD must be closed (it locks loaded dlls). Until the folder is trusted AutoCAD asks at each start whether to load the unsigned dlls:
@@ -18,10 +18,11 @@ if [[ "${1:-}" == "--remove" ]]; then
 fi
 
 out="$(mktemp -d)"; b="$out/Retrace.Samples.bundle"; mkdir -p "$b/Contents"
-for p in Retrace.Samples Retrace.PartsFinder; do
+for p in Retrace.Samples Retrace.PartsFinder Retrace.RegressionSample; do
   dotnet build "$ROOT/samples/$p" -c Release -o "$out/build/$p" -nologo -v q >/dev/null
   cp "$out/build/$p/$p.dll" "$b/Contents/"
 done
+cp -R "$ROOT/samples/Retrace.RegressionSample/recordings" "$b/Contents/"
 entry() { printf '    <ComponentEntry AppName="%s" Version="0.1.0" ModuleName="./Contents/%s.dll" AppDescription="Retrace test add-in" LoadOnAutoCADStartup="True" LoadOnCommandInvocation="False" />\n' "$1" "$1"; }
 cat > "$b/PackageContents.xml" <<EOF
 <?xml version="1.0" encoding="utf-8"?>
@@ -33,6 +34,7 @@ cat > "$b/PackageContents.xml" <<EOF
     <RuntimeRequirements OS="Win64" Platform="AutoCAD*" SeriesMin="R25.1" SeriesMax="R25.1" />
 $(entry Retrace.Samples)
 $(entry Retrace.PartsFinder)
+$(entry Retrace.RegressionSample)
   </Components>
 </ApplicationPackage>
 EOF
