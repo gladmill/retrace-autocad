@@ -1,5 +1,15 @@
 # Retrace changelog
 
+## Unreleased
+
+- The icons on the Quick Access Toolbar are drawn whole; only their upper left quarter showed.
+- **A checkpoint waiting for a running command is no longer lost when you stop**: Stop cancels the command, and the checkpoint is taken before the recording closes.
+- **Start and Stop on the Quick Access Toolbar**, beside the tab button and the checkpoint button: a green circle starts a recording, a red circle stops it, and the checkpoint button is now a green check. Start never replaces a recording that runs. The Retrace tab uses the same three icons (Record was a red circle, Stop a red square, Checkpoint a flag).
+- **Regression tests in code** ([docs/regression-tests.md](docs/regression-tests.md)): an add-in can refer to `Retrace.dll` and run its recordings with one click on a ribbon button, with its own checks. New public classes in `Retrace.Testing`: `RegressionTest` (start drawing, one button only, other dialog values, checks at each step and checkpoint), `RegressionContext`, `RegressionRunner`. The ribbon button itself is run, never its macro in place of a missing one. Message boxes are matched by their text, wherever they are. New sample `samples/Retrace.RegressionSample`.
+- **A dialog behind AutoCAD's window is found** in every replay (`RETRACERUN`, suites, Tdoc). It used to be looked for only as the window in front, and the replay stopped for a person after 3 seconds; now it is brought to the front and filled in.
+- **A ribbon click shows the tab that was showing when it was recorded** (`activeTab`), not the tab the button belongs to, when the two differ and the ribbon still shows it.
+- Result file: `checks` (only for a regression test).
+
 ## 0.6.27 (2026-12-14)
 
 - **Selection results nobody asked for are no step and no answer any more.** AutoCAD itself and add-ins read the selection (at a document event, while a drawing opens, right after a ribbon click) and AutoCAD raises the selection result with no prompt before it

@@ -89,6 +89,18 @@ public sealed class StepResult
     [JsonPropertyName("segments")] [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public List<SegmentResult>? Segments { get; set; }
 }
 
+/// <summary>One check of a regression test's own code (<c>Retrace.Testing.RegressionTest</c>), or something the test must not leave behind.</summary>
+public sealed class TestCheck
+{
+    [JsonPropertyName("name")] public string Name { get; set; } = "";
+    [JsonPropertyName("pass")] public bool Pass { get; set; }
+    [JsonPropertyName("message")] [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? Message { get; set; }
+    /// <summary>A picture of the message box that failed the test, beside the result file; left out when none.</summary>
+    [JsonPropertyName("picture")] [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? Picture { get; set; }
+
+    public string Line() => Name + (string.IsNullOrEmpty(Message) ? "" : ": " + Message);
+}
+
 /// <summary>The result of a replay, written at its end: `results/&lt;stamp&gt;_&lt;VERDICT&gt;.json` + `results/latest.json` in the test folder. See docs/recording-format.md.</summary>
 public sealed class ReplayResult
 {
@@ -116,6 +128,8 @@ public sealed class ReplayResult
     [JsonPropertyName("basicCheck")] [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public BasicCheckResult? BasicCheck { get; set; }
     [JsonPropertyName("steps")] public List<StepResult> Steps { get; set; } = new();
     [JsonPropertyName("checkpoints")] public List<CheckpointResult> Checkpoints { get; set; } = new();
+    /// <summary>The checks of a regression test's code; left out for every other replay.</summary>
+    [JsonPropertyName("checks")] [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public List<TestCheck>? Checks { get; set; }
     [JsonPropertyName("message")] public string Message { get; set; } = "";
     /// <summary>The message as the verdict box shows it (its list of the checks already shows the basic check): <see cref="Message"/> without the basic-check line, which they show themselves
     /// (the console summary and the result file keep the whole message). Worked out here, so it also works on a result read back from a file; the file's message keeps the line.</summary>
@@ -136,12 +150,12 @@ public sealed class ReplayResult
     [JsonIgnore] public string? WrittenTo { get; set; }
 
     /// <summary>ERROR beats FAIL beats INCOMPLETE beats PASS. PASS needs a completed run and at least one checkpoint, every one verified and matching; or, when no checkpoint failed and none verified anything (there are none, or all are not verified), a basic check that verified at least one item and matched. A basic check that differs is FAIL; one with nothing verified changes nothing.</summary>
-    public static string ComputeVerdict(bool completed, bool errored, IReadOnlyList<CheckpointResult> checkpoints, int failedSteps = 0, BasicCheckResult? basicCheck = null)
+    public static string ComputeVerdict(bool completed, bool errored, IReadOnlyList<CheckpointResult> checkpoints, int failedSteps = 0, BasicCheckResult? basicCheck = null, IReadOnlyList<TestCheck>? checks = null)
     {
         if (errored) return Error;
-        if (failedSteps > 0 || checkpoints.Any(c => c.Pass == false) || basicCheck?.Pass == false) return Fail;
+        if (failedSteps > 0 || checkpoints.Any(c => c.Pass == false) || basicCheck?.Pass == false || checks?.Any(c => !c.Pass) == true) return Fail;
         if (!completed) return Incomplete;
-        if (checkpoints.All(c => c.Pass == null) && basicCheck?.Pass == true) return Pass;   // no checkpoint verified anything (none, or all not verified): the basic check is the verification
+        if (checkpoints.All(c => c.Pass == null) && (basicCheck?.Pass == true || checks is { Count: > 0 })) return Pass;   // no checkpoint verified anything (none, or all not verified): the basic check is the verification
         if (checkpoints.Count == 0 || checkpoints.Any(c => c.Pass == null)) return Incomplete;
         return Pass;
     }

@@ -1,0 +1,22 @@
+{"type":"header","schema":3}
+{"t":100,"n":1,"type":"state","doc":"demo.dwg","state":{"count":0,"byType":{},"byLayer":{},"layers":["0"],"hash":"e3b0c44298fc1c14","v":2}}
+{"t":34000,"n":4,"type":"ribbon","doc":"demo.dwg","id":"RSASK","text":"RSASK","itemType":"RibbonButton","tabId":"Retrace.TestTab:Bad UI","tab":"Bad UI","panelId":"RS_PANEL","panel":"Commands","path":"Commands","activeTab":"Bad UI"}
+{"t":34100,"n":6,"type":"cmd_start","doc":"demo.dwg","command":"RSASK","origin":"ribbon","via":"RSASK","script":false,"active":1}
+{"t":34200,"n":7,"type":"modal_enter","doc":"demo.dwg","title":"Autodesk AutoCAD 2026 - [demo.dwg]","windowClass":"AfxMDIFrame140u","main":true}
+{"t":34500,"n":8,"type":"modal_title","doc":"demo.dwg","title":"Parts","windowClass":"#32770","main":false}
+{"t":36900,"n":11,"type":"dialog_click","doc":"demo.dwg","for":8,"button":"Yes","id":6,"index":1,"fields":[],"read":0,"statics":[{"id":65535,"text":"Overwrite the part?"}]}
+{"t":37000,"n":12,"type":"dialog_values","doc":"demo.dwg","for":8,"title":"Parts","source":"uia","fields":[],"read":0,"closedWith":"click","button":"Yes","statics":[{"id":65535,"text":"Overwrite the part?"}]}
+{"t":37000,"n":13,"type":"modal_leave","doc":"demo.dwg"}
+{"t":37000,"n":14,"type":"cmd_end","doc":"demo.dwg","command":"RSASK"}
+{"t":40000,"n":16,"type":"mark","doc":"demo.dwg","note":"after ask","autoName":"checkpoint1_parts_button_click","state":{"count":1,"byType":{"LINE":1},"byLayer":{"0":1},"layers":["0"],"hash":"a919c783fe78270c","v":2},"checks":{"mode":"auto","behaviors":{}}}
+{"t":46100,"n":19,"type":"ribbon","doc":"demo.dwg","id":"RSLISPALERT","text":"RSLISPALERT","itemType":"RibbonButton","tabId":"Retrace.TestTab:Bad UI","tab":"Bad UI","panelId":"RS_PANEL","panel":"Commands","path":"Commands","activeTab":"Bad UI"}
+{"t":46100,"n":21,"type":"lisp_start","doc":"demo.dwg","firstLine":"(progn (alert \"Layer A already exists\") (command \"_.LINE\" \"0,0\" \"10,0\" \"\") (princ))","startup":false,"script":false}
+{"t":46200,"n":22,"type":"modal_enter","doc":"demo.dwg","title":"Autodesk AutoCAD 2026 - [demo.dwg]","windowClass":"AfxMDIFrame140u","main":true}
+{"t":46400,"n":23,"type":"modal_title","doc":"demo.dwg","title":"AutoCAD Message","windowClass":"#32770","main":false}
+{"t":48700,"n":26,"type":"dialog_values","doc":"demo.dwg","for":23,"title":"AutoCAD Message","source":"uia","fields":[],"read":0,"closedWith":"ok","statics":[{"id":65535,"text":"Layer A already exists"}]}
+{"t":48700,"n":27,"type":"modal_leave","doc":"demo.dwg"}
+{"t":48700,"n":28,"type":"cmd_start","doc":"demo.dwg","command":"LINE","origin":"typed/other","script":false,"active":33}
+{"t":48800,"n":32,"type":"cmd_end","doc":"demo.dwg","command":"LINE"}
+{"t":48800,"n":33,"type":"lisp_end","doc":"demo.dwg"}
+{"t":52800,"n":36,"type":"end_counts","doc":"demo.dwg","modelspace":2,"layers":1,"layouts":2}
+{"t":52800,"n":37,"type":"session_end","doc":"demo.dwg"}

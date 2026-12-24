@@ -493,25 +493,38 @@ public class TabToggleTests
     // ---- the checkpoint button ----
 
     [Fact]
-    public void Two_buttons_are_looked_after_each_with_its_own_id_and_its_own_lines()
+    public void Four_buttons_are_looked_after_each_with_its_own_id_and_its_own_lines()
     {
-        Assert.Equal(new[] { QatRules.ButtonId, QatRules.MarkButtonId }, QatRules.Buttons.Select(b => b.Id).ToArray());
+        Assert.Equal(new[] { QatRules.ButtonId, QatRules.RecordButtonId, QatRules.StopButtonId, QatRules.MarkButtonId }, QatRules.Buttons.Select(b => b.Id).ToArray());
         var first = QatRules.Buttons[0];
         Assert.Equal(QatRules.AddedAtStart, first.AddedAtStart);   // the lines of the show/hide button are unchanged
         Assert.Equal(QatRules.AddedAgain, first.AddedAgain);
         Assert.Equal(QatRules.AddedAfterRebuild, first.AddedAfterRebuild);
         Assert.Equal(QatRules.RemovedExtras(2), first.RemovedExtras(2));
         Assert.Equal(QatGuard.PausedLine, first.PausedLine);
-        var mark = QatRules.Buttons[1];
+        var mark = QatRules.Buttons[3];
         Assert.Equal("quick access: Retrace checkpoint button added (start)", mark.AddedAtStart);
         Assert.Contains("checkpoint", mark.AddedAgain);
         Assert.Contains("checkpoint", mark.PausedLine);
         Assert.Equal("quick access: removed 1 extra Retrace checkpoint button (one is enough)", mark.RemovedExtras(1));
     }
 
+    [Theory]
+    [InlineData(true, false, false, RecordClickAction.Run)]
+    [InlineData(true, false, true, RecordClickAction.PrintAlreadyRecording)]   // never replaces the recording that runs
+    [InlineData(false, false, true, RecordClickAction.Run)]
+    [InlineData(false, false, false, RecordClickAction.PrintNotRecording)]
+    [InlineData(true, true, false, RecordClickAction.Nothing)]                 // a replay runs
+    [InlineData(true, true, true, RecordClickAction.Nothing)]
+    [InlineData(false, true, false, RecordClickAction.Nothing)]
+    [InlineData(false, true, true, RecordClickAction.Run)]                     // a replay that is being recorded: Stop stops the recording
+    public void What_a_click_on_the_start_or_stop_button_does(bool start, bool replay, bool recording, RecordClickAction expected) =>
+        Assert.Equal(expected, RecordClick.Decide(start, replay, recording));
+
     [Fact]
     public void The_checkpoint_button_is_own_to_the_plugin()
     {
+        foreach (var b in QatRules.Buttons) Assert.True(Plan.IsOwnRibbon(b.Id, null));
         Assert.True(Retrace.Engine.Recordings.OwnCommands.IsOwnCommand(QatRules.MarkButtonId));
         Assert.True(Plan.IsOwnRibbon(QatRules.MarkButtonId, null));   // the recorder returns on the id alone before it looks anything up: this is the same test
     }
@@ -533,19 +546,19 @@ public class TabToggleTests
         Assert.Equal(expected, QatRules.InsertIndex(Ids(toolbar), QatRules.ButtonId));
 
     [Fact]
-    public void Re_adding_whatever_is_missing_always_ends_with_the_two_next_to_each_other_in_order()
+    public void Re_adding_whatever_is_missing_always_ends_with_all_next_to_each_other_in_order()
     {
-        foreach (var start in new[] { "A,B", "A,T,B", "A,M,B", "T", "M", "" })
-            foreach (var drop in new[] { "", "T", "M", "TM" })
+        foreach (var start in new[] { "A,B", "A,T,B", "A,M,B", "A,S,B", "R", "T", "M", "" })
+            foreach (var drop in new[] { "", "T", "R", "S", "M", "TM", "RS", "TS", "RM", "TRS", "RSM", "TRSM" })
             {
                 var items = Ids(start);
                 Fill(items);
-                foreach (var d in drop) items.Remove(d == 'T' ? QatRules.ButtonId : QatRules.MarkButtonId);
+                foreach (var d in drop) items.Remove(Ids(d.ToString())[0]);
                 Fill(items);
                 var t = items.IndexOf(QatRules.ButtonId);
                 Assert.True(t >= 0);
-                Assert.Equal(t + 1, items.IndexOf(QatRules.MarkButtonId));
-                Assert.Equal(2, items.Count(i => i == QatRules.ButtonId || i == QatRules.MarkButtonId));
+                Assert.Equal(QatRules.Buttons.Select(b => b.Id), items.Skip(t).Take(4));
+                Assert.Equal(4, items.Count(i => QatRules.Buttons.Any(b => b.Id == i)));
             }
     }
 
@@ -577,6 +590,19 @@ public class TabToggleTests
         Assert.Equal(expected, QatRules.PickToKeep(Ids(toolbar), QatRules.ButtonId));
 
     [Fact]
+    public void Doubled_buttons_are_cut_back_to_one_row()
+    {
+        var items = Ids("R,S,X,T,R,S,M");
+        foreach (var def in QatRules.Buttons)
+            while (items.Count(i => i == def.Id) > 1)
+            {
+                var keep = QatRules.PickToKeep(items, def.Id);
+                items = items.Where((id, i) => id != def.Id || i == keep).ToList();
+            }
+        Assert.Equal(Ids("X,T,R,S,M"), items);
+    }
+
+    [Fact]
     public void The_checkpoint_button_extras_keep_the_copy_next_to_the_show_hide_button() =>
         Assert.Equal(3, QatRules.PickToKeep(Ids("M,X,T,M"), QatRules.MarkButtonId));
 
@@ -605,5 +631,5 @@ public class TabToggleTests
     }
 
     static List<string?> Ids(string toolbar) => toolbar.Split(',', StringSplitOptions.RemoveEmptyEntries)
-        .Select(x => x == "T" ? QatRules.ButtonId : x == "M" ? QatRules.MarkButtonId : x).Cast<string?>().ToList();
+        .Select(x => x == "T" ? QatRules.ButtonId : x == "M" ? QatRules.MarkButtonId : x == "R" ? QatRules.RecordButtonId : x == "S" ? QatRules.StopButtonId : x).Cast<string?>().ToList();
 }

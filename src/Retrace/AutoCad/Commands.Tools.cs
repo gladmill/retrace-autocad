@@ -114,6 +114,8 @@ public sealed partial class Commands
             var events = Plan.ReadEvents(path);
             var steps = Plan.Build(events).Where(s => s.Kind != "tab").ToList();
             var initial = Plan.InitialState(events);
+            var regression = SuiteRun.TestFor(path);
+            if (regression != null) steps = regression.StepsOf(steps);   // throws with the reason when the recording does not have what the test asks for
 
             // this command runs with CommandFlags.Session, which is what allows adding and activating a document
             var dm = AcApp.DocumentManager;
@@ -121,7 +123,7 @@ public sealed partial class Commands
             var single = SuiteRun.Current?.Single ?? TdocRun.Current?.Single ?? SdiDocs.IsSingleNow();
             var recordedTemplate = TemplateChoice.FromHeader(events);
             var discards = new List<SdiDocs.DiscardRecord>();
-            var (doc, copyPath, templateNote) = NewTestDocument(ed, single, recordedTemplate, initial, discards);
+            var (doc, copyPath, templateNote) = regression?.StartDrawing is { } start ? OpenStartDrawing(ed, single, start, SuiteRun.HookFor(path)!, discards) : NewTestDocument(ed, single, recordedTemplate, initial, discards);
             if (doc == null) return;
             dm.MdiActiveDocument = doc;
             _pending = new PendingTest { TemplateNote = templateNote, Doc = doc, Steps = steps, Path = path, Initial = initial, Events = events, Tdoc = TdocRun.CaptureFor(path, steps), Suite = SuiteRun.HookFor(path), Evidence = MakeEvidence(evidenceFor, queued, path, steps), ExpectedPath = copyPath, Single = single, Discards = discards };
@@ -216,6 +218,23 @@ public sealed partial class Commands
             SdiDocs.RestoreDiscards(discards);   // setting sdiDiscardChanges: the test does not start, so the changes that were set aside are the drawing's again (only while it is still the same database)
             throw;
         }
+    }
+
+    /// <summary>A regression test's own start drawing: a temp copy of it, opened as <see cref="NewTestDocument"/> opens a template's.</summary>
+    static (Document? Doc, string? CopyPath, string? TemplateNote) OpenStartDrawing(Editor ed, bool single, string drawing, SuiteHook hook, List<SdiDocs.DiscardRecord> discards)
+    {
+        if (single && SdiDocs.PrepareForOpen(true, allowDiscard: true, discards: discards) is { } refusal)
+        {
+            ed.WriteMessage("\n" + refusal + "\n");
+            TestQueue.StartFailed(refusal);
+            return (null, null, null);
+        }
+        try
+        {
+            var copy = single ? SdiDocs.TempCopyOf(drawing) : hook.CopyOf(drawing);
+            return (SdiDocs.Open(copy, single), copy, null);
+        }
+        catch (Exception) { SdiDocs.RestoreDiscards(discards); throw; }
     }
 
     /// <summary>The system variable SDI (0 = several drawings, 1 = one, 2 = one because an application needs it); 0 when it cannot be read.</summary>
@@ -373,7 +392,7 @@ public sealed partial class Commands
             startNotes.AddRange(p.Discards.Select(d => d.Note));   // setting sdiDiscardChanges: said on the command line when it happened; kept in the result's message, the verdict is unchanged
             if (SdiGuard.StartupNote(p.StartupUnknown) is { } lost) { startNotes.Add(lost); Log.Info("RETRACERUN: " + lost); Print("RETRACERUN: " + lost); }
             Action<ReplayResult>? finished = evidence != null ? r => EvidenceCapture.Finished(evidence, r) : tdoc != null ? r => TdocRun.Finished(tdoc, r) : suite != null ? r => SuiteRun.Finished(suite, p.Path, r) : null;
-            if (!Replayer.Start(p.Steps, ReplayMode.Auto, p.Path, p.Initial, out var msg, alert: tdoc == null && suite == null && evidence == null, interactive: true, tdoc: tdoc, finished: finished, suite: suite, single: p.Single, ownStart: true, events: p.Events, evidence: evidence, startNotes: startNotes))
+            if (!Replayer.Start(p.Steps, ReplayMode.Auto, p.Path, p.Initial, out var msg, alert: tdoc == null && suite == null && evidence == null, interactive: true, tdoc: tdoc, finished: finished, suite: suite, single: p.Single, ownStart: p.Suite?.Test?.Test.StartDrawing == null, events: p.Events, evidence: evidence, startNotes: startNotes))
             {
                 SdiDocs.RestoreDiscards(p.Discards);
                 SdiDocs.AbandonCopy(p.ExpectedPath, p.Tdoc != null || p.Suite != null);

@@ -45,6 +45,13 @@ public sealed class DialogWait
         PersonWaited = true;
     }
 
+    /// <summary>What opened was another box, answered on its own account: the wait for the dialog begins again.</summary>
+    public void WaitAgain(DateTime now)
+    {
+        if (Phase != DialogWaitPhase.WaitingForPerson) return;
+        Phase = DialogWaitPhase.WaitingForOpen; PersonWaited = false; _begun = now; _endedAt = DateTime.MinValue;
+    }
+
     /// <param name="depth">modal dialogs still open after this one closed</param>
     public void ModalLeft(int depth)
     {

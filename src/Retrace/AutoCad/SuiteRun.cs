@@ -17,6 +17,8 @@ sealed class SuiteHook
     public required Func<Document, bool> IsProtected { get; init; }
     /// <summary>A copy of a drawing file in a temp folder (same file name) that the test opens instead of a protected drawing.</summary>
     public required Func<string, string> CopyOf { get; init; }
+    /// <summary>The regression test (Retrace.Testing) this replay runs for; null in a plain suite.</summary>
+    public RegressionRun? Test { get; init; }
     /// <summary>The document mode (SDI) the suite read once at its start.</summary>
     public bool Single { get; init; }
     /// <summary>Set by the replay window's Stop: the suite ends after this test.</summary>
@@ -52,9 +54,15 @@ sealed class SuiteRun : ITestQueueOwner
     int _modal;
     bool _done;
 
-    SuiteRun(IReadOnlyList<string> recordings, RetraceSettings settings)
+    readonly IReadOnlyList<Retrace.Testing.RegressionTest>? _tests;   // one per recording, in the same order; null in a plain suite
+    readonly Action<SuiteResult>? _whenDone;
+    HashSet<IntPtr> _boxesBefore = new();
+    bool _closedOnce;
+
+    SuiteRun(IReadOnlyList<string> recordings, RetraceSettings settings, IReadOnlyList<Retrace.Testing.RegressionTest>? tests, Action<SuiteResult>? whenDone)
     {
-        _settings = settings;
+        _settings = settings; _tests = tests; _whenDone = whenDone;
+        if (tests != null) _boxesBefore = AlertWindow.All(AcApp.MainWindow.Handle, IntPtr.Zero);
         _queue = new TestQueue(recordings, this);
         _baseline = AcApp.DocumentManager.Cast<Document>().ToHashSet();
         _sdi = SdiDocs.IsSingleNow();
@@ -76,7 +84,7 @@ sealed class SuiteRun : ITestQueueOwner
         };
     }
 
-    public static bool Start(IReadOnlyList<string> recordings, out string message)
+    public static bool Start(IReadOnlyList<string> recordings, out string message, IReadOnlyList<Retrace.Testing.RegressionTest>? tests = null, Action<SuiteResult>? whenDone = null)
     {
         if (Current != null) { message = "A suite is already running."; return false; }
         if (TestQueue.Active != null) { message = "A Tdoc run is active."; return false; }
@@ -86,7 +94,7 @@ sealed class SuiteRun : ITestQueueOwner
         if (recordings.Count == 0) { message = "No tests chosen."; return false; }
         if (AcApp.DocumentManager.MdiActiveDocument == null) { message = "Open a drawing first: the first test is started from it."; return false; }
         SuiteRun run;
-        try { run = new SuiteRun(recordings, RetraceSettings.Load()); }
+        try { run = new SuiteRun(recordings, RetraceSettings.Load(), tests, whenDone); }
         catch (Exception ex) { Log.Error("suite start", ex); message = "The suite could not start: " + ex.Message; return false; }
         Current = run;
         AcApp.EnterModal += run.OnEnterModal;
@@ -109,6 +117,10 @@ sealed class SuiteRun : ITestQueueOwner
     void OnEnterModal(object? s, EventArgs e) => _modal++;
     void OnLeaveModal(object? s, EventArgs e) { if (_modal > 0) _modal--; }
 
+    /// <summary>The regression test the suite just sent to RETRACERUN, null in a plain suite or for a recording it did not ask for.</summary>
+    public static Retrace.Testing.RegressionTest? TestFor(string path) =>
+        Current is { _tests: { } tests } run && run._queue.IsSent(path) ? tests[run._queue.Index] : null;
+
     /// <summary>For <see cref="Commands.Test"/>, which has read the steps of <paramref name="path"/>: the hook for the replayer, or null when the suite
     /// did not ask for this test.</summary>
     public static SuiteHook? HookFor(string path)
@@ -117,7 +129,8 @@ sealed class SuiteRun : ITestQueueOwner
         if (run == null || !run._queue.IsSent(path)) return null;
         return new SuiteHook
         {
-            StepTimeout = run._hookTemplate.StepTimeout, Started = run._hookTemplate.Started, IsProtected = run._hookTemplate.IsProtected, CopyOf = run._hookTemplate.CopyOf, Single = run._sdi,
+            Test = TestFor(path) is { } test ? new RegressionRun(test) : null,
+            StepTimeout = TestFor(path)?.StepTimeout ?? run._hookTemplate.StepTimeout, Started = run._hookTemplate.Started, IsProtected = run._hookTemplate.IsProtected, CopyOf = run._hookTemplate.CopyOf, Single = run._sdi,
         };
     }
 
@@ -128,6 +141,7 @@ sealed class SuiteRun : ITestQueueOwner
         if (run == null || run._done) return;
         var seconds = (DateTime.Now - run._queue.SentAt).TotalSeconds;
         var t = SuiteTest.From(path, r, seconds);
+        if (hook.Test != null) t.Name = hook.Test.Test.Name;
         run._result.Tests.Add(t);
         run.Say($"{run._queue.Index + 1}/{run._queue.Recordings.Count} {t.Name}: {t.Verdict} ({t.DurationSeconds:0.#} s)" + (t.Verdict == ReplayResult.Pass || t.Message.Length == 0 ? "" : ": " + t.Message));
         if (hook.StopRequested) run._queue.Stopped = true;
@@ -147,6 +161,18 @@ sealed class SuiteRun : ITestQueueOwner
         return "Suite stopped.";
     }
 
+    /// <summary>Stop was asked for: no other test is started, and one that is being opened ends as soon as it would begin.</summary>
+    public static bool Stopping => Current?._queue.Stopped == true;
+
+    /// <summary>For <c>RegressionRunner.Stop</c>, in any state of the queue.</summary>
+    public static void RequestStop()
+    {
+        if (Current is not { } run) return;
+        run._queue.Stopped = true;
+        if (Replayer.Current != null) Replayer.StopCurrent("stopped by the program that runs the tests");
+        else if (run._queue.Current == TestQueue.State.Idle) run.Complete();
+    }
+
     /// <summary>Shutdown: the summary of what ran is written.</summary>
     public static void Abort()
     {
@@ -162,8 +188,10 @@ sealed class SuiteRun : ITestQueueOwner
 
     void ITestQueueOwner.Skipped(int index, string path, string why)
     {
-        _result.Tests.Add(SuiteTest.Skipped(path, why, (DateTime.Now - _queue.SentAt).TotalSeconds));
-        Say($"{index + 1}/{_queue.Recordings.Count} {TestList.NameOf(TestFolders.NameOf(path))}: not run ({why})");
+        var t = SuiteTest.Skipped(path, why, (DateTime.Now - _queue.SentAt).TotalSeconds);
+        if (_tests != null) t.Name = _tests[index].Name;
+        _result.Tests.Add(t);
+        Say($"{index + 1}/{_queue.Recordings.Count} {t.Name}: not run ({why})");
     }
 
     void ITestQueueOwner.Complete() => Complete();
@@ -213,7 +241,10 @@ sealed class SuiteRun : ITestQueueOwner
         var now = DateTime.Now;
         var last = _result.Tests.LastOrDefault()?.Name ?? "the start";
         var prompt = Native.OpenSecurityPrompt();
-        if (prompt != null || _modal > 0)
+        // a box a failed regression test left, announced by AutoCAD or not: closed when that agrees to nothing
+        var box = _tests != null && AlertWindow.Front(AcApp.MainWindow.Handle, IntPtr.Zero, _boxesBefore) != IntPtr.Zero;
+        if (box) { AlertWindow.CloseSafely(AcApp.MainWindow.Handle, IntPtr.Zero, _boxesBefore, again: _closedOnce); _closedOnce = !_closedOnce; }
+        if (prompt != null || _modal > 0 || box)
         {
             _blockedSince ??= now;
             _blockedReason = prompt != null ? $"a security prompt is open: {prompt.Trim()}" : $"a dialog is open after {last}";
@@ -318,6 +349,7 @@ sealed class SuiteRun : ITestQueueOwner
         Log.Safe("suite unhook", () => { AcApp.EnterModal -= OnEnterModal; AcApp.LeaveModal -= OnLeaveModal; });
         _result.StopReason = stopReason;
         _result.AddMissing(_queue.Recordings, inFlight, ran);
+        if (_tests != null) for (var i = 0; i < Math.Min(_tests.Count, _result.Tests.Count); i++) _result.Tests[i].Name = _tests[i].Name;   // the tests are listed in order; AddMissing knows the recordings only
         _result.FinishedUtc = DateTime.UtcNow.ToString("o");
         StatusBoardHost.SuiteEnded(_result, blockedByDialog);
         // the exact drawings to close, taken now: what the person opens afterwards is never touched. The blank start drawing goes too, if it is still untouched.
@@ -338,6 +370,8 @@ sealed class SuiteRun : ITestQueueOwner
             foreach (var t in _result.Tests) Say($"  {t.Name}: {t.Verdict}, {t.DurationSeconds:0.#} s");
             Say("summary: " + path);
         });
+        if (_whenDone != null && !shutdown && !ViewRestorer.IsShutdown)
+            Dispatcher.CurrentDispatcher.BeginInvoke(DispatcherPriority.Background, () => { try { _whenDone(_result); } catch (Exception ex) { Log.Error("regression test finished callback", ex); } });
     }
 
     /// <summary>^C^C once in every drawing of the suite that has a command running. Called from Finish only: after that nothing is activated or cancelled.</summary>

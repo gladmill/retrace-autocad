@@ -27,6 +27,7 @@ could be done about them. Started 2026-11-07 after the 0.6.0 "untested paths" ro
 - **Localized AutoCAD**: a typed command name that differs from the global one falls back to the old "unknown
   command" error.
 
+- **SDI = 1: the first step of a test loses the first word of a LISP's `(command "_.LINE" ...)`** ("unknown command 0,0"): every time with the button `RSLISPERROR` of `samples/Retrace.RegressionSample`, in a plain suite too; also a command sent without a leading Esc (`_RSASK ` from `RSSLOW` never started, with Esc Esc it did); the same step after another one works. Probably the late start-up of the drawing again.
 - **SDI = 1 follow-ups**: the reason a text sent with `Document.SendStringToExecute` is sometimes lost in a drawing Retrace
   opened (the replay types through `RETRACETYPE` instead); "the recorder sees no dialogs under SDI" was not reproduced
   (5 recordings had `modal_enter`); not run in AutoCAD with SDI = 1: the Open test window, xrefs, `RETRACETDOC` with palettes,

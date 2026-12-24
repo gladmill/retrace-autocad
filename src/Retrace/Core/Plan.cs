@@ -14,6 +14,8 @@ public sealed class Step
     public string Kind = "";            // ribbon | command | lisp | dialog | palette | statusbar | mark | tab | open
     public string Title = "";           // human readable one-liner
     public string? ItemId, Macro, Tab, Panel, Path;
+    /// <summary>ribbon: the title of the ribbon tab that was showing at the click (`activeTab`). <see cref="Tab"/> is the tab the button belongs to, which can be another one (a panel shown on several tabs). Null = not recorded, or Retrace's own tab.</summary>
+    public string? ActiveTab;
     public string? Command;             // command started by this step (global name)
     public string? Lisp;
     public string? Drawing;             // open: the full path of the drawing to open; palette (native): the drawing its double-click opened
@@ -103,6 +105,8 @@ public sealed class Step
     public string? CloseTab;
     /// <summary>dialog: the tab controls, trees, grids and lists of a WPF dialog the recorder saw and does not follow (`unsupported` of its `dialog_values`); empty when none or the recording is from before.</summary>
     public List<WpfPresses.Unsupported> Unsupported = new();
+    /// <summary>dialog: the texts it showed when it closed (`statics` of its `dialog_values`), one per line; null = none recorded.</summary>
+    public string? Texts;
     /// <summary>dialog: the push buttons (not OK / Cancel) the person clicked while it was open, in order. <see cref="Values"/> then holds only the
     /// changes made after the last click. Empty for a dialog the recorder saw no click in, and for every recording from before `dialog_click`.</summary>
     public List<DialogClick> Clicks = new();
@@ -496,6 +500,7 @@ public static class Plan
                     cur = new Step
                     {
                         Kind = "ribbon", T = t, ItemId = Str(e, "id"), Macro = CleanMacro(Str(e, "macro")), Tab = Str(e, "tab"), Panel = Str(e, "panel"), Path = Str(e, "path"),
+                        ActiveTab = Str(e, "activeTab") is { Length: > 0 } showing && showing != OwnCommands.TabTitle ? showing : null,
                         Title = "Click " + string.Join(" > ", new[] { Str(e, "tab"), Str(e, "panel"), text }.Where(s => !string.IsNullOrEmpty(s))),
                     };
                     steps.Add(cur);
@@ -628,6 +633,7 @@ public static class Plan
                         ds.ValuesSource = Str(e, "source");
                         ds.CloseTab = Str(e, "closeTab") is { Length: > 0 } closeTab ? closeTab : null;
                         if (e.TryGetProperty("unsupported", out var unsup)) ds.Unsupported = WpfPresses.PartsFromJson(unsup);
+                        if (e.TryGetProperty("statics", out var texts) && DialogStatics.FromJson(texts) is { Count: > 0 } shown) ds.Texts = string.Join("\n", shown.Select(x => x.Text));
                         ds.ValuesRead = e.TryGetProperty("read", out var rv) && rv.ValueKind == JsonValueKind.Number && rv.TryGetInt32(out var ri) ? ri : 0;
                         ds.FieldState = DialogState.OfEvent(e);
                         ds.Values = FieldWords.Prepare(DialogNesting.FieldsOfEvent(e), ds.FieldState);

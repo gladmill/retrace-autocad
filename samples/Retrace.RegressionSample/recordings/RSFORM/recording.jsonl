@@ -1,0 +1,10 @@
+{"type":"header","schema":3}
+{"t":0,"n":1,"type":"state","doc":"demo.dwg","state":{"count":0,"byType":{},"byLayer":{},"layers":["0"],"hash":"e3b0c44298fc1c14","v":2}}
+{"t":20700,"n":3,"type":"ribbon","doc":"demo.dwg","id":"RSFORM","text":"RSFORM","itemType":"RibbonButton","tabId":"Retrace.TestTab:Bad UI","tab":"Bad UI","panelId":"RS_PANEL","panel":"Commands","path":"Commands","activeTab":"Bad UI"}
+{"t":20800,"n":5,"type":"cmd_start","doc":"demo.dwg","command":"RSFORM","origin":"ribbon","via":"RSFORM","script":false,"active":1}
+{"t":20900,"n":6,"type":"modal_enter","doc":"demo.dwg","title":"Autodesk AutoCAD 2026 - [demo.dwg]","windowClass":"AfxMDIFrame140u","main":true}
+{"t":21300,"n":7,"type":"modal_title","doc":"demo.dwg","title":"Add parts","windowClass":"WindowsForms10.Window.8.app.0.e0d36c_r3_ad1","main":false}
+{"t":23300,"n":11,"type":"dialog_values","doc":"demo.dwg","for":7,"title":"Add parts","source":"win32","fields":[{"key":"name:quantity","label":"Quantity","kind":"edit","before":"1","after":"3"}],"read":1,"closedWith":"ok","statics":[{"id":3212508,"text":"Quantity:"}]}
+{"t":23300,"n":12,"type":"modal_leave","doc":"demo.dwg"}
+{"t":23300,"n":13,"type":"cmd_end","doc":"demo.dwg","command":"RSFORM"}
+{"t":26600,"n":15,"type":"mark","doc":"demo.dwg","note":"after form","autoName":"checkpoint1_add_parts_button_ok","state":{"count":3,"byType":{"LINE":3},"byLayer":{"0":3},"layers":["0"],"hash":"cff1e26c28290487","v":2},"checks":{"mode":"auto","behaviors":{}}}

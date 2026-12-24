@@ -83,6 +83,7 @@ static class Dependencies
             var name = new AssemblyName(args.Name);
             var n = name.Name ?? "";
             if (n.EndsWith(".resources", StringComparison.OrdinalIgnoreCase)) return null;
+            if (n == Self.GetName().Name) return Self;   // an add-in with regression tests (Retrace.Testing) asks for Retrace.dll, which AutoCAD loaded from the bundle: the runtime does not look there
             if (!IsOurs(args.RequestingAssembly)) return null;   // another add-in's failed bind is not ours to answer
             lock (Gate)
             {
@@ -122,6 +123,7 @@ static class Dependencies
         try
         {
             var n = name.Name ?? "";
+            if (n == Self.GetName().Name) return Self;   // an add-in with regression tests (Retrace.Testing) asks for Retrace.dll, built against another version of it or not
             var resource = ResourcePrefix + n + ".dll";
             if (!_resources.Contains(resource, StringComparer.Ordinal)) return null;     // not one of ours
             lock (Gate)

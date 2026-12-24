@@ -172,15 +172,24 @@ public static class QatRules
     public const string NotRecordingLine = "Not recording. Use RETRACERECORD.";
     public const string ReplayLine = "quick access: the checkpoint button was clicked during a replay; nothing was done";
 
-    /// <summary>The buttons the check looks after, in toolbar order: the checkpoint button sits directly next to the show/hide button.</summary>
+    /// <summary>The recording buttons: they run RETRACERECORD and RETRACESTOP as the tab's buttons do, after <see cref="RecordClick"/>.</summary>
+    public const string RecordButtonId = "RETRACE_QATRECORD", StopButtonId = "RETRACE_QATSTOP";
+    public const string RecordTip = "Start recording a manual test (Retrace). Asks for a name.";
+    public const string StopTip = "Stop recording (Retrace) and write the steps.";
+    public const string AlreadyRecordingLine = "Already recording. Stop this recording first.";
+    public const string RecordReplayLine = "quick access: a recording button was clicked while tests run; nothing was done";
+
+    /// <summary>The buttons the check looks after, in toolbar order: show/hide the tab, start, stop, checkpoint, directly next to each other.</summary>
     public static readonly IReadOnlyList<QatButtonDef> Buttons = new[]
     {
         new QatButtonDef(ButtonId, "Retrace"),
+        new QatButtonDef(RecordButtonId, "Retrace start"),
+        new QatButtonDef(StopButtonId, "Retrace stop"),
         new QatButtonDef(MarkButtonId, "Retrace checkpoint"),
     };
 
     /// <summary>Where a missing button goes, given the ids of the toolbar's items in order: directly after the button before it in <see cref="Buttons"/> when that one is there, else directly before the button after it, else at the end.
-    /// So both buttons end up next to each other in the same order after every re-add, also when only one of the two was missing. Buttons the person moved apart are not touched.</summary>
+    /// So the buttons end up next to each other in the same order after every re-add, also when only some of them were missing. Buttons the person moved apart are not touched.</summary>
     public static int InsertIndex(IReadOnlyList<string?> ids, string buttonId)
     {
         var at = -1;
@@ -193,21 +202,22 @@ public static class QatRules
         return ids.Count;
     }
 
-    /// <summary>Which of several items with the same id stays: the one that sits directly next to another Retrace button when there is one (so the pair stays together), else the first. Returns an index of <paramref name="ids"/>, -1 when none has the id.</summary>
+    /// <summary>Which of several items with the same id stays: the one in the longest row of different Retrace buttons (so they stay together), of equal ones the first. Returns an index of <paramref name="ids"/>, -1 when none has the id.</summary>
     public static int PickToKeep(IReadOnlyList<string?> ids, string buttonId)
     {
-        var first = -1;
+        int best = -1, bestRow = 0;
         for (var i = 0; i < ids.Count; i++)
         {
             if (ids[i] != buttonId) continue;
-            if (first < 0) first = i;
-            if (IsOtherButton(ids, i - 1, buttonId) || IsOtherButton(ids, i + 1, buttonId)) return i;
+            var row = new HashSet<string?> { buttonId };
+            for (var k = i - 1; k >= 0 && IsButton(ids[k]) && row.Add(ids[k]); k--) { }
+            for (var k = i + 1; k < ids.Count && IsButton(ids[k]) && row.Add(ids[k]); k++) { }
+            if (row.Count > bestRow) { best = i; bestRow = row.Count; }
         }
-        return first;
+        return best;
     }
 
-    static bool IsOtherButton(IReadOnlyList<string?> ids, int at, string buttonId) =>
-        at >= 0 && at < ids.Count && ids[at] != buttonId && Buttons.Any(b => b.Id == ids[at]);
+    static bool IsButton(string? id) => Buttons.Any(b => b.Id == id);
 
     public static string RemovedExtras(int removed) => $"quick access: removed {removed} extra Retrace button{(removed == 1 ? "" : "s")} (one is enough)";
 
@@ -241,6 +251,21 @@ public static class MarkClick
         : !recording ? MarkClickAction.PrintNotRecording
         : checkpointPending ? MarkClickAction.Nothing
         : MarkClickAction.Take;
+}
+
+/// <summary>What a click on the start or the stop button does.</summary>
+public enum RecordClickAction { Nothing, PrintAlreadyRecording, PrintNotRecording, Run }
+
+public static class RecordClick
+{
+    /// <summary>Stop while a recording runs always stops it, also during a replay (a replay can be recorded): the person must not think it stopped when it did not. Any other click while tests run
+    /// (<paramref name="testsRunning"/>: a replay, or a suite or training run between two tests) does nothing: it would cancel the replayed command or the next test. Start while a recording runs: a line, because RETRACERECORD
+    /// would end that recording and begin another one, and a toolbar button is easily hit by mistake. Stop with no recording: the "Not recording" line.</summary>
+    public static RecordClickAction Decide(bool start, bool testsRunning, bool recording) =>
+        !start && recording ? RecordClickAction.Run
+        : testsRunning ? RecordClickAction.Nothing
+        : start ? recording ? RecordClickAction.PrintAlreadyRecording : RecordClickAction.Run
+        : RecordClickAction.PrintNotRecording;
 }
 
 /// <summary>One <see cref="QatGuard"/> and one <see cref="DistinctOnce"/> (the failure log) per button id: the toolbar dropping one button again and again never pauses the other, and two buttons that fail with the same message
