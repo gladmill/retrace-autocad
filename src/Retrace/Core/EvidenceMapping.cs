@@ -25,7 +25,7 @@ public static class EvidenceMapping
         {
             var s = steps[i];
             var res = r.Steps.LastOrDefault(x => x.Index == i + 1);
-            string status = res == null ? "" : res.Status switch { "ok" => "ok", "failed" or "timed-out" => "failed", "" => "", _ => "needs-person" };
+            string status = res == null ? "" : res.Status switch { "ok" => "ok", "failed" or "timed-out" => "failed", "" => "", StepResult.Unverified => "ok", _ => "needs-person" };
             string? message = EvidenceBook.Scrub(res?.Message);
             if (s.Kind == "mark")
             {

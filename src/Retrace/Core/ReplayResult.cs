@@ -70,9 +70,11 @@ public sealed class NestedDialogResult
     [JsonPropertyName("segments")] public List<SegmentResult> Segments { get; set; } = new();
 }
 
-/// <summary>One replayed step. `status`: "ok", "failed" (a dialog step that did not happen as recorded), "needs-person" (unattended run stopped here), "blocked" (a security prompt) or "timed-out" (a suite run's step timeout).</summary>
+/// <summary>One replayed step. `status`: "ok", "failed" (a dialog step that did not happen as recorded), "needs-person" (unattended run stopped here), "blocked" (a security prompt) "timed-out" (a suite run's step timeout) or "unverified" (the step ran, but Retrace could not
+/// check that it did what the recording did; it does not change the verdict).</summary>
 public sealed class StepResult
 {
+    public const string Unverified = "unverified";
     [JsonPropertyName("index")] public int Index { get; set; }
     [JsonPropertyName("kind")] public string Kind { get; set; } = "";
     [JsonPropertyName("title")] public string Title { get; set; } = "";
@@ -87,6 +89,16 @@ public sealed class StepResult
     /// <summary>A Win32 dialog the replay did itself, one entry per recorded click and a last one for the close, with the static texts it showed before each button
     /// and before the close. Left out for a dialog filled through UI Automation and when the replay did not try.</summary>
     [JsonPropertyName("segments")] [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public List<SegmentResult>? Segments { get; set; }
+}
+
+/// <summary>What went wrong first in a run that is no PASS.</summary>
+public sealed class FirstFailure
+{
+    /// <summary>The step (its `index`); left out when it is not a step.</summary>
+    [JsonPropertyName("step")] [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public int? Step { get; set; }
+    [JsonPropertyName("checkpoint")] [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public int? Checkpoint { get; set; }
+    [JsonPropertyName("title")] [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? Title { get; set; }
+    [JsonPropertyName("reason")] public string Reason { get; set; } = "";
 }
 
 /// <summary>One check of a regression test's own code (<c>Retrace.Testing.RegressionTest</c>), or something the test must not leave behind.</summary>
@@ -111,6 +123,8 @@ public sealed class ReplayResult
     [JsonPropertyName("finishedUtc")] public string FinishedUtc { get; set; } = "";
     [JsonPropertyName("coreVersion")] public string CoreVersion { get; set; } = "";
     [JsonPropertyName("verdict")] public string Verdict { get; set; } = Incomplete;
+    /// <summary>The first thing that went wrong, near the top of the file so that nobody has to read all the steps for it; left out when nothing did (<see cref="FindFirstFailure"/>).</summary>
+    [JsonPropertyName("firstFailure")] [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public FirstFailure? FirstFailure { get; set; }
     [JsonPropertyName("stepsTotal")] public int StepsTotal { get; set; }
     [JsonPropertyName("stepsRun")] public int StepsRun { get; set; }
     /// <summary>Did the drawing at the start match the session's initial state? Left out when the session has none.</summary>
@@ -148,6 +162,17 @@ public sealed class ReplayResult
 
     /// <summary>The history file <see cref="Write"/> made (not stored in the file); a suite summary links to it.</summary>
     [JsonIgnore] public string? WrittenTo { get; set; }
+
+    /// <summary>The first step that is not ok, else the first checkpoint, check or count that differs, else the run's own message when it is no PASS. An unverified step is none.</summary>
+    public FirstFailure? FindFirstFailure()
+    {
+        if (Verdict == Pass) return null;
+        if (Steps.FirstOrDefault(s => s.Status is not ("ok" or StepResult.Unverified)) is { } step) return new() { Step = step.Index, Title = step.Title, Reason = step.Message ?? step.Status };
+        if (Verdict is Fail && Checkpoints.FirstOrDefault(c => c.Pass == false) is { } cp) return new() { Checkpoint = cp.Index, Title = cp.Note, Reason = string.Join("; ", cp.Differences.Concat(cp.CheckDifferences ?? new()).Take(3)) };
+        if (Verdict is Fail && Checks?.FirstOrDefault(c => !c.Pass) is { } ch) return new() { Title = ch.Name, Reason = ch.Message ?? "failed" };
+        if (Verdict is Fail && BasicCheck is { Pass: false } b) return new() { Title = "Basic check", Reason = b.Line() };
+        return new() { Step = StepsRun < StepsTotal ? StepsRun : null, Reason = Message };
+    }
 
     /// <summary>ERROR beats FAIL beats INCOMPLETE beats PASS. PASS needs a completed run and at least one checkpoint, every one verified and matching; or, when no checkpoint failed and none verified anything (there are none, or all are not verified), a basic check that verified at least one item and matched. A basic check that differs is FAIL; one with nothing verified changes nothing.</summary>
     public static string ComputeVerdict(bool completed, bool errored, IReadOnlyList<CheckpointResult> checkpoints, int failedSteps = 0, BasicCheckResult? basicCheck = null, IReadOnlyList<TestCheck>? checks = null)

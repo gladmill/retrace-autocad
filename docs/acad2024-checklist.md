@@ -1,6 +1,6 @@
 # First run in AutoCAD 2024: checklist
 
-The AutoCAD 2024 build (R24.3, .NET Framework 4.8) is built and tested without AutoCAD by us. A user has run the 0.6.17 build in an AutoCAD 2024 vertical product and reported that it loads from the new folder layout, that the record-start tab switch and the centred windows work there, and that the Excel links are gone (no detailed results); nothing new in 0.6.19 to 0.6.29 (the evidence pictures, the document wording, the late palette box, the removal of the word "recorded" from the documents, the `sdi` fields of the recording header and the result file, the typing after an SDI switch, the start of a test over COM under SDI, the setting `sdiDiscardChanges`, the dialog state, the live checklist of Step mode at a dialog, boxes with no label told by place, the Quick Access Toolbar buttons and the hidden Retrace tab, the `RETRACEFOLDER` form of the Tests, Captures and Docs buttons, green arrows at the clicks in the pictures of the drawing, the picks of a distance or angle, selection results left out of the steps, a LISP button as one step) has been run there.
+The AutoCAD 2024 build (R24.3, .NET Framework 4.8) is built and tested without AutoCAD by us. A user has run the 0.6.17 build in an AutoCAD 2024 vertical product and reported that it loads from the new folder layout, that the record-start tab switch and the centred windows work there, and that the Excel links are gone (no detailed results); nothing new in 0.6.19 to 0.6.30 (the evidence pictures, the document wording, the late palette box, the removal of the word "recorded" from the documents, the `sdi` fields of the recording header and the result file, the typing after an SDI switch, the start of a test over COM under SDI, the setting `sdiDiscardChanges`, the dialog state, the live checklist of Step mode at a dialog, boxes with no label told by place, the Quick Access Toolbar buttons and the hidden Retrace tab, the `RETRACEFOLDER` form of the Tests, Captures and Docs buttons, green arrows at the clicks in the pictures of the drawing, the picks of a distance or angle, selection results left out of the steps, a LISP button as one step) has been run there.
 Whoever has AutoCAD 2024 can settle that in about half an hour with the steps below. Write down what differs; "it worked" is a result too.
 Close AutoCAD before each install step; use a test drawing and generic names only.
 
@@ -90,3 +90,9 @@ What this checklist settles, for the record (open questions in the pull request 
 whether anything redirects the bundled System.Text.Json, System.Memory and OpenXml names; whether AutoCAD 2024 ships its own WebView2, System.Memory or OpenXml; the
 WinForms folder dialog opened from a WPF window; whether the Trusted Location covers `Contents\2024` under `SECURELOAD`; whether the autoloader takes two `Components`
 blocks with one application name.
+
+## 5i. Inserts, saves and selections (0.6.30)
+
+1. Record: insert a drawing from the Blocks palette, insert another with `CLASSICINSERT`, `QSAVE` under a new name, make some objects with your LISP, select them at a prompt of a LISP routine, stop.
+2. Run it with `RETRACERUN`, once with `SDI` 0 and once with 1: no dialog of AutoCAD's opens, every step is `ok`.
+3. Rename the inserted drawing and run it again: `FAIL`, and `firstFailure` names the path.

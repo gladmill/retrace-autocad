@@ -315,6 +315,8 @@ sealed partial class Replayer
         Autodesk.AutoCAD.EditorInput.PromptIntegerOptionsEventHandler it = (s, e) => _watch.Prompting("integer", e.Options?.Message, DateTime.Now); ed.PromptingForInteger += it; _promptUnhook.Add(() => ed.PromptingForInteger -= it);
         Autodesk.AutoCAD.EditorInput.PromptStringOptionsEventHandler st = (s, e) => _watch.Prompting("string", e.Options?.Message, DateTime.Now); ed.PromptingForString += st; _promptUnhook.Add(() => ed.PromptingForString -= st);
         Autodesk.AutoCAD.EditorInput.PromptKeywordOptionsEventHandler kw = (s, e) => _watch.Prompting("keyword", e.Options?.Message, DateTime.Now); ed.PromptingForKeyword += kw; _promptUnhook.Add(() => ed.PromptingForKeyword -= kw);
+        Autodesk.AutoCAD.EditorInput.PromptSelectionResultEventHandler se = (s, e) => NoteSelection(e.Result); ed.PromptedForSelection += se; _promptUnhook.Add(() => ed.PromptedForSelection -= se);
+        Autodesk.AutoCAD.EditorInput.PromptSelectionOptionsEventHandler sa = (s, e) => _askedAt = DateTime.Now; ed.PromptingForSelection += sa; _promptUnhook.Add(() => ed.PromptingForSelection -= sa);
     }
 
     void Unhook(Document d)
@@ -333,13 +335,14 @@ sealed partial class Replayer
         _promptUnhook.Clear();
     }
 
-    void OnLispStart(object? s, LispWillStartEventArgs e) { _rz.Start(s as Document ?? _doc); _lispRunning++; if (_clicked is { ChainClick: true } or { LispClick: true }) { _pendingStart = false; _clicked = null; } }   // a LISP started: the click did something (its LISP may run for a while, and runs commands later)
+    void OnLispStart(object? s, LispWillStartEventArgs e) { _rz.Start(s as Document ?? _doc); _lispRunning++; _startedSinceSend = true; _answeredAt = DateTime.Now; if (_clicked is { ChainClick: true } or { LispClick: true }) { _pendingStart = false; _clicked = null; } }   // a LISP started: the click did something (its LISP may run for a while, and runs commands later)
 
     /// <summary>The drawing being replayed in is closing: AutoCAD Electrical closes an untouched new drawing when it opens a project drawing or
     /// switches projects. Unhooked now; the next tick goes on in the active drawing (<see cref="_docGone"/>).</summary>
     void OnDocGone(object? s, DocumentCollectionEventArgs e)
     {
         if (!ReferenceEquals(e.Document, _doc)) return;
+        _drawings.RemoveAll(d => SdiDocs.SameDb(d.Db, _hookedDb));   // AutoCAD may use the address again for another drawing
         Log.Safe("Replay doc gone", () => Unhook(_doc));
         _docGone = true;
     }
@@ -391,7 +394,7 @@ sealed partial class Replayer
         if (!SdiDocs.NeedsRehook(_hooked, SdiDocs.DbId(_doc), _hookedDb)) return;   // (not hooked now, e.g. after OnDocGone: always)
         Unhook(_doc); Hook(_doc);
     }
-    void OnLispEnd(object? s, EventArgs e) { _rz.End(s as Document ?? _doc); RecordZoomAtEnd(s as Document ?? _doc, null); if (_lispRunning > 0) _lispRunning--; }
+    void OnLispEnd(object? s, EventArgs e) { _rz.End(s as Document ?? _doc); RecordZoomAtEnd(s as Document ?? _doc, null); if (_lispRunning > 0) _lispRunning--; _answeredAt = DateTime.Now; if (_dropSelected) { _dropSelected = false; _selected.Clear(); } }
 
     /// <summary>An "open" step: opens the recorded drawing and replays the rest in it, the way the person went on in the drawing they
     /// opened. Already open and unchanged, it switches to it; open with unsaved changes it stops (they are not what the file holds, and
@@ -602,6 +605,7 @@ sealed partial class Replayer
         {
             _result.FinishedUtc = DateTime.UtcNow.ToString("o");
             _result.StepsRun = Math.Min(_i, _steps.Count);
+            RestoreAttreq(); _changes.UnhookAll();
             var failedSteps = _result.Steps.Count(x => x.Status == "failed");
             _result.Verdict = ReplayResult.ComputeVerdict(completed, errored, _result.Checkpoints, failedSteps, _result.BasicCheck, _test?.Checks);
             _result.Checks = _test?.Checks;
@@ -616,6 +620,8 @@ sealed partial class Replayer
             if (_result.BasicCheck is { } bc) { notes.Add(bc.Line()); if (bc.Pass == null && bc.Items.Count > 0) notes.Add("the basic check verified nothing"); }
             notes.AddRange(_warnings);
             _result.Message = string.Join("; ", notes);
+            foreach (var row in _result.Steps) row.Title = row.Title.Replace(" - fill it in by hand", "");   // the words for a person at the window; in the file they read as if nobody had filled it in
+            Log.Safe("first failure", () => _result.FirstFailure = _result.FindFirstFailure());   // never in the way of the file
             var written = _result.Write(_sessionPath, ex => Log.Error("write result", ex));
             Say($"\nRetrace replay ended at step {_result.StepsRun}/{_steps.Count}: {message}\n");
             Say($"\n{_result.Summary()}\n" + (written != null ? $"Result: {written}\n" : "Result file could not be written (see retrace.log).\n"));
@@ -716,7 +722,7 @@ sealed partial class Replayer
         if (OwnCommands.IsOwnCommand(e.GlobalCommandName)) return;
         _rz.Start(s as Document ?? _doc);
         _unknown.Started(e.GlobalCommandName, DateTime.Now);
-        _pendingStart = false; _clicked = null;
+        _pendingStart = false; _clicked = null; _startedSinceSend = true; _answeredAt = DateTime.Now;
         _lastStarted = e.GlobalCommandName; _lastStartedAt = DateTime.Now;
         // a command without prompts can start and end between two ticks: remember that the palette button's command started
         if (_paletteCommand != null && string.Equals(e.GlobalCommandName, _paletteCommand.Command, StringComparison.OrdinalIgnoreCase)) _paletteCommandStarted = true;
@@ -731,6 +737,7 @@ sealed partial class Replayer
         if (DateTime.Now < _notBefore) return false;
         if (_pendingStart && (DateTime.Now - _sentAt).TotalSeconds < 2) return false; // wait for the command to actually start
         if (_pendingStart && _clicked is { } clicked) { _clicked = null; if (TypeAfterSilentClick(clicked)) return false; }
+        if (StartIsLate()) return false;   // a step whose result is compared: AutoCAD has not taken its text yet
         _pendingStart = false;
         // AutoCAD says a script (bit 4) or AutoLISP (bit 32) is active: a script that waits longer than any gap between its commands is still running, so the next step is not typed in between
         // (a replay started from a script itself would never end: after 60 s the bits are ignored)
@@ -797,7 +804,7 @@ sealed partial class Replayer
             _shown = false;
         }
         // interactive: the step that opens a dialog was sent; wait for the dialog and the person
-        if (_interactive && !_dialog.Active && _i < _steps.Count && _steps[_i].Kind == "dialog") 
+        if (_interactive && !_dialog.Active && _i < _steps.Count && _steps[_i].Kind == "dialog" && !Covered(_steps[_i])) 
         {
             _clock?.Begin(_i + 1, DateTime.Now);
             _dialog.Begin(DateTime.Now, _modalDepth > 0 && _modal.WindowSeen, _steps[_i].ClosedWith == "cancel");   // a modal state with no dialog window in it is not the dialog
@@ -851,7 +858,9 @@ sealed partial class Replayer
         _modalSince = DateTime.MinValue;
         if (_awaitOpen != null) { TickAwaitOpen(); return; }
         if (_unknownWaiting) return;   // AutoCAD called a command the replay sent unknown; it may still start (CheckUnknown decides)
+        if (StuckSelecting()) return;
         if (!Settled()) return;
+        if (!EndOfStep()) return;   // what the step before made and selected is compared with the recording: a difference ends the run here
         RestoreView();   // the step is done: the person's view comes back
         RecordZoomNow();   // setting recordZoom: after the command that made objects, before this step's picture and the next step
         if (!TellTest()) return;   // regression test: its code hears of the step that has just ended
@@ -868,12 +877,18 @@ sealed partial class Replayer
             return;
         }
         var s = _steps[_i];
+        if (Covered(s))
+        {
+            SkipCovered(s);
+            return;
+        }
         _acting = _i;
         if (_chainStep != null && s.Kind != "dialog" && !ReferenceEquals(s, _chainStep)) { _chainStep = null; _chainPausedFor = _chainWaitFor = -1; _chainPausing = false; _delivery = null; _deliveryFor = -1; }   // a step that is no part of the chain (a palette step too): the chain is over
         _clock?.Begin(_i + 1, DateTime.Now);   // suite: this step runs from now (it is sent next) until the next one starts
         if (!_shown)
         {
             _shown = true; _stepShownAt = DateTime.Now; _modalsAtStepStart = _modalsSeen; _modalsCountedAtStepStart = _modal.Counted; _alertsAtStepStart = _test?.Alerts ?? 0; _userNext = false;
+            BeginOfStep();
             _win.Show($"Step {_i + 1}/{_steps.Count}", Describe(s) + DialogFollows(s), _mode == ReplayMode.Step);
             Say($"\n[replay {_i + 1}/{_steps.Count}] {s.Title}\n");
         }
@@ -898,6 +913,7 @@ sealed partial class Replayer
         _result.Steps.Add(new StepResult { Index = _i + 1, Kind = s.Kind, Title = s.Title, Message = betweenNote });
         _i++;
         _shown = false;
+        PassCovered(s);
         if (_notBefore < DateTime.Now.AddMilliseconds(400)) _notBefore = DateTime.Now.AddMilliseconds(400);
     }
 
@@ -1286,7 +1302,7 @@ sealed partial class Replayer
         if (s.Native != null && _lastStartedAt >= _paletteClickedAt && string.Equals(_lastStarted, s.Command, StringComparison.OrdinalIgnoreCase)) _paletteCommandStarted = true;
         if (running || _paletteCommandStarted)
         {
-            var text = running ? WithPick(pick => Plan.InputText(s, includeStart: false, handleExists: HandleExists, pick: pick), r => !string.IsNullOrEmpty(r)) : null;
+            var text = running ? WithPick(pick => Plan.InputText(s, includeStart: false, handleExists: HandleExists, pick: pick, sel: NewSelectionPlan(s)), r => !string.IsNullOrEmpty(r)) : null;
             if (running && !string.IsNullOrEmpty(text)) SendTracked(text);
             _paletteCommand = null;
             NextPaletteStep();
@@ -1432,6 +1448,7 @@ sealed partial class Replayer
 
     static string Summ(Answer a) => a.Status switch
     {
+        "OK" when a.Value is { ValueKind: System.Text.Json.JsonValueKind.Object } v => a.Kind == "selection" ? SelectionFacts.Of(v)?.Words() ?? "objects" : "1 " + (Plan.Str(v, "dxf") ?? "object"),   // what a person selects, not its data
         "OK" => a.Value?.ToString() ?? "",
         "Keyword" => a.Keyword ?? "keyword",
         "None" => "Enter",
@@ -1729,6 +1746,7 @@ sealed partial class Replayer
             StopForPerson(s.Kind, s.Title, why);
             return false;
         }
+        if (RunFileStep(s) is { } ran) return ran;
         _clicked = null;
         // a script-chain click with a person's answers: the same per-dialog delivery whether the live button is clicked or its macro / LISP is typed (below)
         _chainStep = s.ChainClick && _interactive && s.ChainAnswers.Any() && _i + 1 < _steps.Count && _steps[_i + 1].Kind == "dialog" ? s : null;
@@ -1766,10 +1784,11 @@ sealed partial class Replayer
         // the view the points were made in is shown before they are typed and put back after the step; without it the step uses handles
         if (dialog != null)
         {
-            (text, _deferred) = WithPick(pick => Plan.InputAroundDialog(s, dialog.T, HandleExists, pick), r => !string.IsNullOrEmpty(r.First));
+            (text, _deferred) = WithPick(pick => Plan.InputAroundDialog(s, dialog.T, HandleExists, pick, NewSelectionPlan(s)), r => !string.IsNullOrEmpty(r.First));
             if (_chainStep != null) _deferred = null;   // a chain's input is a person's (_chainStep), not typed
         }
-        else { text = WithPick(pick => Plan.InputText(s, handleExists: HandleExists, pick: pick), r => !string.IsNullOrEmpty(r)); _deferred = null; }
+        else { text = WithPick(pick => Plan.InputText(s, handleExists: HandleExists, pick: pick, sel: NewSelectionPlan(s)), r => !string.IsNullOrEmpty(r)); _deferred = null; }
+        if (!SelectionsPossible(ref text)) return false;
         if (string.IsNullOrEmpty(text)) { Say("\n  (nothing replayable in this step)\n"); return true; }
         Type(s, text);
         return true;
@@ -1851,6 +1870,7 @@ sealed partial class Replayer
     {
         if (s.Kind == "ribbon") ActivateTab(s.ActiveTab, s.Tab);
         NoteSent(s.Command);
+        _startedSinceSend = false;
         SendTracked(text);
         _pendingStart = true; _sentAt = DateTime.Now;
     }

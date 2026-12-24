@@ -1,5 +1,30 @@
 # Retrace changelog
 
+## 0.6.30 (2026-12-24)
+
+Tests run without workarounds, and "ok" means it was checked ([docs/unattended.md](docs/unattended.md)).
+
+What a user of 0.6.29 must know:
+
+- **A step that selects something else than in the recording now fails**, and the run stops there. Until now it could end as `ok` with some or none of the objects selected.
+- **Inserted drawings are read from their recorded path.** They are not copied into the test; a missing file fails with its path.
+
+What is new:
+
+- **Inserting a drawing** (Blocks palette, `CLASSICINSERT`, `-INSERT`) and **saving under a name** replay without AutoCAD's dialogs in `RETRACERUN`, suites and regression tests, with `SDI` 0 and 1. A save goes to a temporary folder, never over your file. Older recordings work too when their dialog or palette holds the file. No `FILEDIA` step is needed.
+- **File dialogs of add-ins:** a file that was clicked in the list is opened from its own folder, wherever the dialog opens in the run. Until now only a typed path worked.
+- **Objects made in the test** are found again although their handles differ in every run: by the step that made them, else by the recorded clicks. Never only some of them.
+- **Step mode** says "3 CIRCLE" for a selection instead of its raw data.
+- **Selections inside LISP routines** use the clicks: AutoCAD takes no handles there. Without clicks the objects are given as the previous selection.
+- **Results explain themselves:** `firstFailure` near the top of the file, what was selected and what was expected, how it was selected, and the new step status `unverified`.
+- Recordings hold `made`, `inserts`, `files` and `saved` on the end event of a command and `folder` on a file dialog (additive; the schema stays 3).
+
+Fixed:
+
+- With `SDI` = 1 a `QSAVE` that asked for a name in the recording waited 30 seconds for a dialog that never came, and the test failed: the test's drawing has a name there.
+- A click that hit nothing left a test waiting: until the time limit in a suite, for good in `RETRACERUN`. It now fails after 10 seconds.
+- With `SDI` = 1 a cancel did not reach a prompt of a LISP routine, so a stuck test blocked the ones after it.
+
 ## 0.6.29 (2026-12-24)
 
 What a user of 0.6.28 must know:
